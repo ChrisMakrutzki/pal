@@ -1,0 +1,637 @@
+package pal
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/ChrisMakrutzki/pal/claude"
+	"github.com/ChrisMakrutzki/pal/core"
+	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/run"
+	"github.com/ChrisMakrutzki/pal/space"
+)
+
+var primitives = map[string]Primitive{}
+
+// Arguments several steps share.
+var (
+	worktreeArg = Arg{Name: "worktree", Description: "branch or path of a worktree (default: this one)",
+		Complete: "worktree", Optional: true, Default: "$WORKTREE"}
+	configArg  = Arg{Name: "config", Complete: "run", Description: "the run configuration's name"}
+	agentArg   = Arg{Name: "agent", Complete: "agent", Description: "the agent (an id from pal agent list)"}
+	agentFlags = []Arg{
+		{Name: "agent", Flag: true, Complete: "agentcli", Command: true, Description: "start this agent in the first tab: claude, codex or pi, whichever are installed"},
+		{Name: "task", Flag: true, Description: "the agent's first message (without --agent: the first installed of claude, codex and pi)"},
+		{Name: "no_focus", Flag: true, Bool: true, Description: "make the space in the background"},
+	}
+)
+
+func timeoutArg(seconds, what string) Arg {
+	return Arg{Name: "timeout", Flag: true, Default: seconds, Description: "seconds " + what}
+}
+
+func init() {
+	for _, p := range []Primitive{
+		{Name: "space.open", Run: spaceOpen,
+			Description: "make the worktree for pr:N, issue:N, a URL or a branch (new:<branch> or a name no branch has: a new one), or take a directory, then show its space (no app: cd into it)",
+			Args: append(append([]Arg{
+				{Name: "target", Complete: "target", Description: "pr:N, issue:N, a GitHub PR or issue URL, or a branch name (new or existing); with --dir a folder"},
+				{Name: "dir", Flag: true, Bool: true, Description: "the target is a directory, also a relative one"}},
+				agentFlags...),
+				Arg{Name: "command", Flag: true, Description: "a new space's first tab runs this instead of a shell, e.g. a board"},
+				Arg{Name: "replace", Flag: true, Bool: true, Description: "close a space already showing it and make it anew"})},
+		{Name: "space.list", Shows: true, Reads: true, Run: spaceList,
+			Description: "the project's checkouts (main first): branch, path, whether a space shows it"},
+		{Name: "space.close", Run: spaceClose, Args: []Arg{worktreeArg},
+			Description: "close the worktree's space, keeping the worktree"},
+		{Name: "space.remove", Run: spaceRemove,
+			Description: "remove the worktree (wt remove) with its merged branch, and close its space",
+			Args:        []Arg{worktreeArg, {Name: "force", Flag: true, Bool: true, Description: "also a dirty worktree and an unmerged branch"}}},
+		{Name: "space.cleanup", Shows: true,
+			Description: "remove the worktrees (with their spaces and merged branches) that hold nothing unmerged, and say why the others stay; --dry-run only classifies",
+			Run:         func(c *Ctx, s *Step) (any, error) { return cleanup(c, false) },
+			Preview:     func(c *Ctx, s *Step) (any, error) { return cleanup(c, true) }},
+		{Name: "branch.update", Run: branchUpdate, Args: []Arg{worktreeArg},
+			Description: "fetch origin, then rebase the worktree's branch onto origin's default branch, or fast-forward that branch itself; uncommitted changes stay (it refuses when they touch files the update changes), and a rebase with conflicts is aborted"},
+		{Name: "status", Shows: true, Reads: true, Run: func(c *Ctx, s *Step) (any, error) { return GetStatus(c) },
+			Description: "the worktree's branch against the default one, its PR with checks and review, and what runs in it"},
+
+		{Name: "run.start", Run: runStart,
+			Description: "start a run configuration in its tab (no app: in the foreground, or detached with a log)",
+			Args: []Arg{configArg,
+				{Name: "wait_for", Flag: true, Description: "wait until its new output shows this text, e.g. a server's ready line"},
+				timeoutArg("300", "--wait-for waits")}},
+		{Name: "run.wait", Run: runWait,
+			Description: "wait until a running run configuration's output shows text, e.g. its ready line",
+			Args:        []Arg{configArg, {Name: "text", Rest: true, Description: "what its output must show"}, timeoutArg("300", "to wait")}},
+		{Name: "run.logs", Shows: true, Reads: true, Run: runLogs,
+			Description: "the output of a run configuration's tab (no app: its log)",
+			Args:        []Arg{configArg, {Name: "lines", Flag: true, Default: "200", Description: "how many of the last lines (0: all)"}}},
+		{Name: "run.stop", Run: runStop, Args: []Arg{configArg}, Description: "stop a run configuration by its port"},
+		{Name: "run.list", Shows: true, Reads: true, Run: runList, Description: "the run configurations and whether they run"},
+		{Name: "port.list", Shows: true, Reads: true, Run: portList,
+			Description: "the dev servers (TCP listeners) in this project's checkouts, worktrees too, by port",
+			Args:        []Arg{{Name: "all", Flag: true, Bool: true, Description: "every checkout under the projects folder"}}},
+		{Name: "port.stop", Run: portStop, Args: []Arg{{Name: "port", Complete: "port", Description: "the port"}},
+			Description: "stop what listens on a port, in whichever worktree it runs: ctrl+c in its terminal, else SIGINT"},
+		{Name: "port.stop.all", Run: portStopAll, Preview: portStopAllPreview,
+			Description: "stop every dev server in this project's checkouts, worktrees too, as port.stop does",
+			Args:        []Arg{{Name: "everywhere", Flag: true, Bool: true, Description: "in every checkout under the projects folder"}}},
+		{Name: "tab.new", Run: tabNew,
+			Description: "run a command in a labelled tab of the current space (made when missing; no app: in the foreground, or detached)",
+			Args:        []Arg{{Name: "label", Description: "the tab's name"}, {Name: "command", Optional: true, Description: "what to run in it (default: a shell)"}}},
+
+		{Name: "go", Run: goTo, Args: []Arg{{Name: "place", Complete: "place", Description: "a terminal of this app"}},
+			Description: "show a terminal: agents that need you first, then recent ones"},
+		{Name: "agent.list", Shows: true, Reads: true, Run: agentList, Description: "the app's agents and what they are doing, those that need you first"},
+		{Name: "agent.start", Run: agentStart,
+			Description: "start an agent in a new tab of the current space",
+			Args: []Arg{{Name: "agent", Complete: "agentcli", Command: true, Optional: true, Description: "the agent's command: claude, codex or pi, whichever are installed (default: the first of them)"},
+				{Name: "task", Flag: true, Description: "its first message"},
+				{Name: "label", Flag: true, Description: "the tab's name (default: the command's)"}}},
+		{Name: "agent.send", Run: agentSend,
+			Description: "send a message to an agent (typed and submitted)",
+			Args: []Arg{agentArg, {Name: "text", Rest: true, Description: "the message"},
+				{Name: "wait", Flag: true, Bool: true, Description: "wait until its turn ends"},
+				timeoutArg("600", "--wait waits")}},
+		{Name: "agent.read", Shows: true, Reads: true, Run: agentRead,
+			Description: "an agent's screen and history",
+			Args:        []Arg{agentArg, {Name: "lines", Flag: true, Default: "100", Description: "how many of the last lines (0: all)"}}},
+		{Name: "agent.wait", Run: agentWait, Args: []Arg{agentArg, timeoutArg("600", "to wait")},
+			Description: "wait until an agent stops working"},
+
+		{Name: "open.app", Run: openApp, Description: "open a worktree in a macOS app",
+			Args: []Arg{{Name: "app", Description: "the app's name, e.g. Finder"}, worktreeArg}},
+		{Name: "open.url", Run: openURL, Args: []Arg{{Name: "url", Description: "the URL"}}, Description: "open a URL in the browser"},
+		{Name: "claude.update", Shows: true, Run: claudeUpdate,
+			Description: "upgrade claude, then restart the app's idle claudes on an older version"},
+		{Name: "claude.restart", Shows: true, Run: claudeRestart, Preview: claudeList,
+			Description: "restart the app's idle claudes on an older version; --dry-run only shows them"},
+		{Name: "sh", Raw: true, Shows: true, Args: []Arg{{Name: "script"}},
+			Description: "run a shell script in the worktree; variables are in its environment, the command's positional arguments are $1, $2…",
+			Run:         func(c *Ctx, s *Step) (any, error) { _, err := c.shell(s, s.Raw, false); return nil, err }},
+		{Name: "set", Raw: true, Args: []Arg{{Name: "NAME"}, {Name: "script"}},
+			Description: "run a shell script and keep its output in $NAME for the steps after it", Run: setVar},
+	} {
+		primitives[p.Name] = p
+	}
+}
+
+// Primitives is every built-in step, sorted by name.
+func Primitives() []Primitive {
+	var out []Primitive
+	for _, p := range primitives {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// table lays rows out in columns.
+func table(rows func(w *tabwriter.Writer)) string {
+	var b strings.Builder
+	w := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
+	rows(w)
+	w.Flush()
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func spaceOpen(c *Ctx, s *Step) (any, error) {
+	var t core.Target
+	var err error
+	if s.Bool("dir") {
+		t, err = c.dirTarget(s.Str("target"))
+	} else {
+		t, err = core.ParseTarget(s.Str("target"))
+	}
+	if err != nil {
+		return nil, err
+	}
+	so := space.Options{NoFocus: s.Bool("no_focus"), Task: s.Str("task"), Command: s.Str("command"), Replace: s.Bool("replace")}
+	if a := s.Str("agent"); a != "" {
+		so.Agent = strings.Fields(a)
+	} else if so.Task != "" {
+		a, err := defaultAgent()
+		if err != nil {
+			return nil, err
+		}
+		so.Agent = []string{a}
+	}
+	app := host.IsApp(c.Host)
+	warn := ""
+	if !app && len(so.Agent) > 0 {
+		so.Agent, so.Task, warn = nil, "", "no terminal app: the agent was not started"
+	}
+	r, err := space.Open(c.Host, c.Main, t, so, c.progress)
+	if err != nil {
+		return r, err
+	}
+	if warn != "" && r.Warning == "" {
+		r.Warning = warn
+	}
+	s.Vars["SPACE"], s.Vars["SPACE_BRANCH"] = r.Path, r.Branch
+	if !app {
+		c.CD = r.Path
+	}
+	return r, nil
+}
+
+// dirTarget is the directory p names (~/…, absolute, or relative to where pal started) as a target.
+func (c *Ctx) dirTarget(p string) (core.Target, error) {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, _ := os.UserHomeDir()
+		p = home + p[1:]
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(c.Dir, p)
+	}
+	p = filepath.Clean(p)
+	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+		return core.Target{}, fmt.Errorf("not a directory: %s", core.ShortPath(p))
+	}
+	return core.Target{Kind: "path", Key: p}, nil
+}
+
+// SpaceState is a checkout as space.list reports it.
+type SpaceState struct {
+	Branch  string `json:"branch"`
+	Path    string `json:"path"`
+	Main    bool   `json:"main,omitempty"`    // the main checkout
+	Open    bool   `json:"open,omitempty"`    // a space shows it
+	Current bool   `json:"current,omitempty"` // where pal runs
+}
+
+// SpaceList is what space.list reports.
+type SpaceList []SpaceState
+
+func (l SpaceList) Text() string {
+	return table(func(w *tabwriter.Writer) {
+		for _, x := range l {
+			var marks []string
+			if x.Main {
+				marks = append(marks, "main checkout")
+			}
+			if x.Open {
+				marks = append(marks, "open")
+			}
+			if x.Current {
+				marks = append(marks, "here")
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\n", x.Branch, core.ShortPath(x.Path), strings.Join(marks, ", "))
+		}
+	})
+}
+
+func spaceList(c *Ctx, s *Step) (any, error) {
+	ws, err := core.Worktrees(c.Main)
+	if err != nil {
+		return nil, err
+	}
+	mainBranch, _ := core.Run(c.Main, "git", "branch", "--show-current")
+	all := append([]core.Worktree{{Path: c.Main, Branch: mainBranch, Main: c.Main}}, ws...)
+	out := SpaceList{}
+	for i, w := range all {
+		id, _ := c.Host.Find(w.Path)
+		out = append(out, SpaceState{Branch: w.Branch, Path: w.Path, Main: i == 0, Open: id != "", Current: w.Path == c.Worktree})
+	}
+	return out, nil
+}
+
+func spaceRemove(c *Ctx, s *Step) (any, error) {
+	force := s.Bool("force")
+	c.progress("removing the worktree")
+	r, err := space.Remove(c.Host, c.Main, s.Str("worktree"), force, force)
+	if err != nil {
+		return r, err
+	}
+	if r.Path != "" && (c.Dir == r.Path || strings.HasPrefix(c.Dir, r.Path+"/")) {
+		c.CD = r.Main // the shell's directory is gone
+	}
+	return r, nil
+}
+
+func spaceClose(c *Ctx, s *Step) (any, error) {
+	path, err := c.worktreePath(s.Str("worktree"))
+	if err != nil {
+		return nil, err
+	}
+	r := space.Result{Host: c.Host.Name(), Path: path, Main: c.Main}
+	id, err := c.Host.Find(path)
+	if err != nil || id == "" {
+		return r, err
+	}
+	r.SpaceID = id
+	return r, c.Host.Close(id)
+}
+
+// worktreePath is the top of the checkout key names: a directory (a worktree or the main checkout, also the default
+// $WORKTREE) or a branch with a worktree; "" is this worktree.
+func (c *Ctx) worktreePath(key string) (string, error) {
+	if key == "" {
+		return c.Worktree, nil
+	}
+	p := key
+	if strings.HasPrefix(p, "~/") {
+		home, _ := os.UserHomeDir()
+		p = filepath.Join(home, p[2:])
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(c.Dir, p)
+	}
+	if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+		if top, err := core.Run(p, "git", "rev-parse", "--show-toplevel"); err == nil {
+			return top, nil
+		}
+		return p, nil
+	}
+	w, err := space.Find(c.Main, key)
+	if err != nil {
+		return "", err
+	}
+	return w.Path, nil
+}
+
+// terminals is what runs configurations in the current app.
+func (c *Ctx) terminals() run.Terminals {
+	return host.TerminalsFor(c.Host, c.Interactive)
+}
+
+// RunResult is what run.start, run.wait and run.stop report.
+type RunResult struct {
+	Name  string `json:"name"`
+	Ready bool   `json:"ready,omitempty"` // --wait-for saw its text
+	Tab   string `json:"tab,omitempty"`
+	Port  int    `json:"port,omitempty"`
+	PID   int    `json:"pid,omitempty"` // detached, without an app
+	Log   string `json:"log,omitempty"`
+}
+
+func (r RunResult) Text() string {
+	switch {
+	case r.Log != "":
+		return fmt.Sprintf("started %s in the background (pid %d), log: %s", r.Name, r.PID, core.ShortPath(r.Log))
+	case r.Tab != "":
+		s := fmt.Sprintf("started %s in tab %q", r.Name, r.Tab)
+		if r.Ready {
+			s += ", ready"
+		}
+		if r.Port > 0 {
+			s += fmt.Sprintf(", port %d", r.Port)
+		}
+		return s
+	}
+	return ""
+}
+
+// findRun is the run configuration a step's config argument names.
+func findRun(c *Ctx, s *Step) (run.Config, error) {
+	cfgs, err := c.runs()
+	if err != nil {
+		return run.Config{}, err
+	}
+	return run.Find(cfgs, s.Str("config"))
+}
+
+func runStart(c *Ctx, s *Step) (any, error) {
+	cfg, err := findRun(c, s)
+	if err != nil {
+		return nil, err
+	}
+	t := c.terminals()
+	text := s.Str("wait_for")
+	if text == "" {
+		err = run.Start(t, cfg, c.Worktree)
+	} else {
+		t = host.TerminalsFor(c.Host, false) // waiting needs it in the background, with output to read
+		timeout, terr := s.Seconds("timeout")
+		if terr != nil {
+			return nil, terr
+		}
+		c.progress(fmt.Sprintf("waiting up to %s for %q", timeout, text))
+		err = run.StartAndWait(t, cfg, c.Worktree, text, timeout)
+	}
+	if err != nil {
+		return nil, err
+	}
+	r := RunResult{Name: cfg.Name, Port: run.PortIn(cfg, c.Worktree), Ready: text != ""}
+	if d, ok := t.(host.Detacher); ok {
+		r.PID, r.Log = d.Detached()
+	} else {
+		r.Tab = run.ShownLabel(cfg, r.Port)
+	}
+	return r, nil
+}
+
+func runWait(c *Ctx, s *Step) (any, error) {
+	cfg, err := findRun(c, s)
+	if err != nil {
+		return nil, err
+	}
+	timeout, err := s.Seconds("timeout")
+	if err != nil {
+		return nil, err
+	}
+	c.progress(fmt.Sprintf("waiting up to %s for %q", timeout, s.Str("text")))
+	if err := run.WaitFor(c.terminals(), cfg, c.Worktree, s.Str("text"), timeout); err != nil {
+		return nil, err
+	}
+	return RunResult{Name: cfg.Name, Port: run.PortIn(cfg, c.Worktree), Ready: true}, nil
+}
+
+// LogsResult is what run.logs and agent.read report: the text of a terminal.
+type LogsResult struct {
+	Name   string `json:"name"`
+	Output string `json:"text"`
+}
+
+func (r LogsResult) Text() string {
+	if r.Output == "" {
+		return "(no output yet)"
+	}
+	return r.Output
+}
+
+func runLogs(c *Ctx, s *Step) (any, error) {
+	cfg, err := findRun(c, s)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := s.Int("lines", 0)
+	if err != nil {
+		return nil, err
+	}
+	text, err := run.Logs(c.terminals(), cfg, c.Worktree, lines)
+	if err != nil {
+		return nil, err
+	}
+	return LogsResult{cfg.Name, text}, nil
+}
+
+func runStop(c *Ctx, s *Step) (any, error) {
+	cfg, err := findRun(c, s)
+	if err != nil {
+		return nil, err
+	}
+	if !run.HasPort(cfg) {
+		return nil, fmt.Errorf("%s has no port to stop it by", cfg.Name)
+	}
+	return RunResult{Name: cfg.Name}, run.Stop(c.terminals(), cfg, c.Worktree)
+}
+
+// RunState is a run configuration and whether it runs, as run.list reports it.
+type RunState struct {
+	run.Config
+	Running bool `json:"running"`
+	Port    int  `json:"port,omitempty"`
+}
+
+// RunList is what run.list reports.
+type RunList []RunState
+
+func (l RunList) Text() string {
+	return table(func(w *tabwriter.Writer) {
+		for _, s := range l {
+			state, port := "", ""
+			if s.Running {
+				state = "running"
+			}
+			if s.Port > 0 {
+				port = fmt.Sprintf(":%d", s.Port)
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, state, port, s.Command)
+		}
+	})
+}
+
+func runList(c *Ctx, s *Step) (any, error) {
+	cfgs, err := c.runs()
+	if err != nil {
+		return nil, err
+	}
+	out := RunList{}
+	for _, cfg := range cfgs {
+		out = append(out, RunState{cfg, run.Running(cfgs, cfg, c.Worktree), run.PortIn(cfg, c.Worktree)})
+	}
+	return out, nil
+}
+
+func tabNew(c *Ctx, s *Step) (any, error) {
+	command := ""
+	if s.Str("command") != "" {
+		command = core.MainExports(c.Main) + " && " + s.Str("command")
+	}
+	t := c.terminals()
+	if err := t.RunInTab(s.Str("label"), c.Worktree, command, false); err != nil {
+		return nil, err
+	}
+	return tabResult(t, s.Str("label")), nil
+}
+
+// defaultAgent is the agent a task without --agent goes to: the first of host.KnownAgents that is installed.
+func defaultAgent() (string, error) {
+	if a := host.InstalledAgents(); len(a) > 0 {
+		return a[0], nil
+	}
+	return "", fmt.Errorf("no agent installed: pal starts %s, none of which is on PATH", strings.Join(host.KnownAgents, ", "))
+}
+
+func agentStart(c *Ctx, s *Step) (any, error) {
+	words := strings.Fields(s.Str("agent"))
+	if len(words) == 0 {
+		a, err := defaultAgent()
+		if err != nil {
+			return nil, err
+		}
+		words = []string{a}
+	}
+	label := s.Str("label")
+	if label == "" {
+		label = filepath.Base(words[0])
+	}
+	var quoted []string
+	for _, w := range words {
+		quoted = append(quoted, core.ShellQuote(w))
+	}
+	command := strings.Join(quoted, " ")
+	if s.Str("task") != "" {
+		command += " " + core.ShellQuote(s.Str("task"))
+	}
+	t := c.terminals()
+	if err := t.RunInTab(label, c.Worktree, command, false); err != nil {
+		return nil, err
+	}
+	return tabResult(t, label), nil
+}
+
+// TabResult is what tab.new and agent.start report.
+type TabResult struct {
+	Tab string `json:"tab,omitempty"`
+	PID int    `json:"pid,omitempty"` // detached, without an app
+	Log string `json:"log,omitempty"`
+}
+
+func (r TabResult) Text() string {
+	switch {
+	case r.Log != "":
+		return fmt.Sprintf("started in the background (pid %d), log: %s", r.PID, core.ShortPath(r.Log))
+	case r.Tab != "":
+		return fmt.Sprintf("running in tab %q", r.Tab)
+	}
+	return ""
+}
+
+func tabResult(t run.Terminals, label string) TabResult {
+	if d, ok := t.(host.Detacher); ok {
+		pid, log := d.Detached()
+		return TabResult{PID: pid, Log: log}
+	}
+	return TabResult{Tab: label}
+}
+
+func openApp(c *Ctx, s *Step) (any, error) {
+	path, err := c.worktreePath(s.Str("worktree"))
+	if err != nil {
+		return nil, err
+	}
+	_, err = core.Run(c.Dir, "open", "-a", s.Str("app"), path)
+	return nil, err
+}
+
+func openURL(c *Ctx, s *Step) (any, error) {
+	_, err := core.Run(c.Dir, "open", s.Str("url"))
+	return nil, err
+}
+
+func claudeUpdate(c *Ctx, s *Step) (any, error) {
+	argv := claude.UpdateCommand()
+	c.progress(strings.Join(argv, " "))
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdout, cmd.Stderr = c.Out, c.Err
+	if c.Interactive {
+		cmd.Stdin = os.Stdin
+	}
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%s: %v", strings.Join(argv, " "), err)
+	}
+	if !host.IsApp(c.Host) {
+		return nil, nil // no app whose claudes to restart
+	}
+	return claudeRestart(c, s)
+}
+
+// ClaudeState is a running claude as claude.restart --dry-run reports it.
+type ClaudeState struct {
+	Instance string `json:"instance"`
+	Version  string `json:"version"`
+	Action   string `json:"action"` // restart, current, or skip (busy)
+}
+
+// ClaudeList is what claude.restart --dry-run reports.
+type ClaudeList []ClaudeState
+
+func (l ClaudeList) Text() string {
+	if len(l) == 0 {
+		return "no claudes"
+	}
+	return table(func(w *tabwriter.Writer) {
+		for _, s := range l {
+			fmt.Fprintf(w, "%s\t%s\t%s\n", s.Action, s.Version, s.Instance)
+		}
+	})
+}
+
+func claudeRestart(c *Ctx, s *Step) (any, error) {
+	app, err := claude.App(c.Host)
+	if err != nil {
+		return nil, err
+	}
+	c.progress("restarting idle claudes on an older version")
+	return claude.RestartOutdated(app)
+}
+
+// claudeList is what claude.restart would do to each running claude.
+func claudeList(c *Ctx, s *Step) (any, error) {
+	app, err := claude.App(c.Host)
+	if err != nil {
+		return nil, err
+	}
+	version, err := claude.InstalledVersion()
+	if err != nil {
+		return nil, err
+	}
+	ins, err := claude.Find(app)
+	if err != nil {
+		return nil, err
+	}
+	out := ClaudeList{}
+	for _, in := range ins {
+		action := "restart"
+		switch {
+		case in.Version == version:
+			action = "current"
+		case in.Status != "idle":
+			action = "skip (" + in.Status + ")"
+		}
+		out = append(out, ClaudeState{in.Label(), in.Version, action})
+	}
+	return out, nil
+}
+
+func setVar(c *Ctx, s *Step) (any, error) {
+	name, script := firstWord(s.Raw)
+	if !identifier.MatchString(name) || script == "" {
+		return nil, errors.New("usage: " + primitives["set"].Usage())
+	}
+	out, err := c.shell(s, script, true)
+	if err != nil {
+		return nil, err
+	}
+	s.Vars[name] = out
+	return map[string]string{name: out}, nil
+}

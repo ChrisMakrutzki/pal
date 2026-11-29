@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 64" width="72" height="64" role="img" aria-label="pal's mascot, a small box bot">
+  <g fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="6" y="6" width="60" height="40" rx="8" stroke="#9c2284"/>
+    <path d="M26 46 V58 M46 46 V58" stroke="#9c2284"/>
+    <path d="M31 30 Q36 36 41 30" stroke="#2b2b2b"/>
+  </g>
+  <circle cx="24" cy="25" r="3.6" fill="#2b2b2b"/>
+  <circle cx="48" cy="25" r="3.6" fill="#2b2b2b"/>
+</svg>

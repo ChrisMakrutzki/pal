@@ -1,0 +1,13 @@
+# A pal user command: put this file in ~/.config/pal/commands/. `pal list --steps` lists the steps it can use.
+
+[[commands]]
+name = "pr review"
+description = "open a PR in its own space with claude reviewing it"
+requires = ["github"]
+steps = [
+  'space.open pr:$pr --agent claude --task "Review PR #$pr: diff the branch against main and report findings by file and line. Do not change code."',
+]
+[[commands.args]]
+name = "pr"
+complete = "pr"
+description = "the PR to review"

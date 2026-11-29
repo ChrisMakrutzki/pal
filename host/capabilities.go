@@ -1,0 +1,75 @@
+package host
+
+import (
+	"fmt"
+
+	"github.com/ChrisMakrutzki/pal/run"
+)
+
+// Beyond spaces (Host), an app has capabilities: tabs to run things in, terminals to jump to, agents to talk to,
+// programs to restart, a place beside this terminal. A host has one when it implements the With… interface; the
+// plain terminal only has tabs. The …For functions are how the rest of pal asks, so nothing switches on a host's
+// name.
+
+// Terminals is what running configurations needs from an app.
+type Terminals = run.Terminals
+
+// WithTerminals is an app with tabs to run things in.
+type WithTerminals interface{ Terminals() Terminals }
+
+// WithPlaces is an app with terminals to jump to.
+type WithPlaces interface{ Places() Places }
+
+// WithAgents is an app with agents to talk to.
+type WithAgents interface{ Agents() Agents }
+
+// WithPrograms is an app that says what runs in its terminals.
+type WithPrograms interface{ Programs() Programs }
+
+// WithBeside is an app that shows a program beside this terminal some other way than in a tab of the space.
+type WithBeside interface{ Beside() Besides }
+
+// IsApp reports whether h is a terminal app: it has spaces, unlike the plain terminal.
+func IsApp(h Host) bool {
+	_, none := h.(None)
+	return !none
+}
+
+// TerminalsFor is the run tabs of the app h (in its current space), or with no app this terminal (foreground) or
+// the background.
+func TerminalsFor(h Host, foreground bool) Terminals {
+	if w, ok := h.(WithTerminals); ok {
+		return w.Terminals()
+	}
+	return &NoneTerminals{Foreground: foreground}
+}
+
+// PlacesFor is h's places; the plain terminal has none.
+func PlacesFor(h Host) (Places, error) {
+	if w, ok := h.(WithPlaces); ok {
+		return w.Places(), nil
+	}
+	return nil, fmt.Errorf("no terminal app to jump in")
+}
+
+// AgentsFor is h's agents; the plain terminal has none.
+func AgentsFor(h Host) (Agents, error) {
+	if w, ok := h.(WithAgents); ok {
+		return w.Agents(), nil
+	}
+	return nil, fmt.Errorf("no terminal app with agents to talk to")
+}
+
+// ProgramsFor is what runs in h's terminals; the plain terminal knows none.
+func ProgramsFor(h Host) (Programs, error) {
+	if w, ok := h.(WithPrograms); ok {
+		return w.Programs(), nil
+	}
+	return nil, fmt.Errorf("no terminal app whose programs to find")
+}
+
+// Detacher is terminals that may have started a command detached from any terminal: its pid and log, zero when it
+// ran in the foreground.
+type Detacher interface {
+	Detached() (pid int, log string)
+}

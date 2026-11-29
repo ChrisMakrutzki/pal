@@ -1,0 +1,176 @@
+// Package space ties a worktree to a space: open makes the worktree (if needed) and opens or focuses its space,
+// remove removes the worktree and closes its space. The CLI and the picker both go through here.
+package space
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/ChrisMakrutzki/pal/core"
+	"github.com/ChrisMakrutzki/pal/host"
+)
+
+type Options struct {
+	Agent []string // start this agent in the first tab, e.g. ["claude"]; empty for a plain shell
+	Task  string   // the agent's first message
+	// Command runs in the first tab instead of a plain shell, when no agent starts there (e.g. a board).
+	Command string
+	// Replace closes a space already showing the worktree and makes it anew, e.g. when what it ran has ended.
+	Replace bool
+	// NoFocus creates the space in the background, and leaves an open one unfocused.
+	NoFocus bool
+}
+
+// Result is what open and remove report, also as the JSON output of pal (for scripts and other tools).
+type Result struct {
+	Host    string `json:"host"`
+	SpaceID string `json:"space_id,omitempty"`
+	Path    string `json:"path"`
+	Branch  string `json:"branch,omitempty"`
+	Main    string `json:"main"`
+	Created bool   `json:"created,omitempty"` // a new space was made, rather than an open one focused
+	Removed bool   `json:"removed,omitempty"`
+	Warning string `json:"warning,omitempty"` // the space is there, but showing it failed
+}
+
+// Text is the result for a person.
+func (r Result) Text() string {
+	var s string
+	switch {
+	case r.Removed:
+		s = "removed " + core.ShortPath(r.Path)
+		if r.SpaceID != "" {
+			s += " and closed its space"
+		}
+	case r.Host == "none":
+		s = "worktree " + core.ShortPath(r.Path) + " (" + r.Branch + ") is ready; no terminal app to open a space in"
+	case r.Created:
+		s = fmt.Sprintf("created %s space for %s (%s)", r.Host, core.ShortPath(r.Path), r.Branch)
+	case r.SpaceID == "":
+		s = "no open space for " + core.ShortPath(r.Path)
+	default:
+		s = fmt.Sprintf("%s space for %s (%s)", r.Host, core.ShortPath(r.Path), r.Branch)
+	}
+	if r.Warning != "" {
+		s += "\nwarning: " + r.Warning
+	}
+	return s
+}
+
+// shown turns a failure to show the space into a warning: the space exists, the app just didn't switch to it.
+func (r *Result) shown(err error) error {
+	var ns *host.NotShownError
+	if errors.As(err, &ns) {
+		r.Warning = ns.Error()
+		return nil
+	}
+	return err
+}
+
+// Open makes the worktree for the target in dir's repository, then focuses its space or creates one.
+func Open(h host.Host, dir string, t core.Target, o Options, step func(string)) (Result, error) {
+	if step == nil {
+		step = func(string) {}
+	}
+	step("resolving " + t.Kind)
+	w, err := core.Resolve(dir, t, step)
+	if err != nil {
+		return Result{}, err
+	}
+	r := Result{Host: h.Name(), Path: w.Path, Branch: w.Branch, Main: w.Main}
+	id, err := h.Find(w.Path)
+	if err != nil {
+		return r, err
+	}
+	if id != "" && o.Replace {
+		step("closing the open space")
+		if err := h.Close(id); err != nil {
+			return r, err
+		}
+		id = ""
+	}
+	if id != "" {
+		r.SpaceID = id
+		if o.NoFocus {
+			return r, nil
+		}
+		step("focusing the open space")
+		return r, r.shown(h.Focus(id))
+	}
+	step("preparing the worktree")
+	if err := core.Prepare(w); err != nil {
+		return r, err
+	}
+	step("opening the space")
+	sp, err := spec(w, o)
+	if err != nil {
+		return r, err
+	}
+	r.SpaceID, err = h.Create(sp)
+	err = r.shown(err)
+	r.Created = err == nil
+	return r, err
+}
+
+// spec is the new space's layout: a shell (or the agent) first, then the repo's configured tabs.
+func spec(w core.Worktree, o Options) (host.Spec, error) {
+	first := host.Tab{Name: "shell"}
+	switch {
+	case len(o.Agent) > 0:
+		first.Name = filepath.Base(o.Agent[0])
+	case strings.TrimSpace(o.Command) != "":
+		first = host.Tab{Name: filepath.Base(strings.Fields(o.Command)[0]), Command: o.Command}
+	}
+	s := host.Spec{
+		Name: filepath.Base(w.Path), Dir: w.Path,
+		Tabs:  []host.Tab{first},
+		Agent: o.Agent, Task: o.Task, NoFocus: o.NoFocus,
+	}
+	cfg, err := core.LoadConfig(w.Path)
+	for _, t := range cfg.Tabs {
+		s.Tabs = append(s.Tabs, host.Tab{Name: t.Name, Command: withMain(w.Main, t.Command)})
+	}
+	return s, err
+}
+
+// Find is the worktree for key (a branch, or a path inside the worktree) in dir's repository.
+func Find(dir, key string) (core.Worktree, error) {
+	return core.FindWorktree(core.ProjectRoot(dir), key)
+}
+
+// Remove removes the worktree for key (a branch, or a path inside the worktree) in dir's repository, then closes its
+// space. The worktree goes first, so a refused removal (dirty, unmerged) leaves the space as it was.
+func Remove(h host.Host, dir, key string, force, deleteUnmerged bool) (Result, error) {
+	w, err := Find(dir, key)
+	if err != nil {
+		return Result{}, err
+	}
+	return RemoveWorktree(h, w, force, deleteUnmerged)
+}
+
+func RemoveWorktree(h host.Host, w core.Worktree, force, deleteUnmerged bool) (Result, error) {
+	r := Result{Host: h.Name(), Path: w.Path, Branch: w.Branch, Main: w.Main}
+	id, err := h.Find(w.Path)
+	if err != nil {
+		return r, err
+	}
+	if err := core.Remove(w, force, deleteUnmerged); err != nil {
+		return r, err
+	}
+	r.Removed = true
+	if id != "" {
+		r.SpaceID = id
+		return r, h.Close(id)
+	}
+	return r, nil
+}
+
+// withMain prefixes a tab command with $PAL_MAIN, as run configurations get it.
+func withMain(main, cmd string) string {
+	if cmd == "" {
+		return ""
+	}
+	return core.MainExports(main) + " && " + cmd
+}
