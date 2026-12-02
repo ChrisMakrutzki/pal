@@ -27,8 +27,8 @@
   </g>
   <g font-family="JetBrains Mono, JetBrainsMono Nerd Font Mono, Menlo, monospace">
     <text x="450" y="270" font-size="120" font-weight="700" fill="#f2eef0">pal</text>
-    <text x="456" y="340" font-size="28" fill="#aca6b0">A command prompt for running several coding</text>
-    <text x="456" y="380" font-size="28" fill="#aca6b0">agents at once, each on its own branch.</text>
+    <text x="456" y="340" font-size="28" fill="#aca6b0">A CLI and prompt for running coding agents</text>
+    <text x="456" y="380" font-size="28" fill="#aca6b0">in parallel, each on its own branch.</text>
     <text x="456" y="442" font-size="26"><tspan fill="#ff5fd2">›</tspan><tspan fill="#f2eef0"> space new issue:42</tspan></text>
     <text x="456" y="500" font-size="24" fill="#827b86">github.com/ChrisMakrutzki/pal</text>
   </g>
