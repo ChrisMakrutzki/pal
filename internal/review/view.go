@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/lucasb-eyer/go-colorful"
 )
 
 // The viewer: the content as one scrollable page with a cursor row. With review on, comments sit in boxes under
@@ -27,8 +28,21 @@ func colours() {
 	cSelect = theme.Select()
 	cHeader = theme.Tint("#808080", 0.14)
 	cCodeBg = theme.Tint("#808080", 0.08)
-	cAddBg, cAddMark = theme.Tint("#3FB950", 0.13), theme.Tint("#3FB950", 0.36)
-	cDelBg, cDelMark = theme.Tint("#F85149", 0.13), theme.Tint("#F85149", 0.36)
+	// the hues of the terminal's own green and red, so the washes match its theme; GitHub's when it doesn't say
+	green, red := vivid(theme.ANSI(2, "#3FB950")), vivid(theme.ANSI(1, "#F85149"))
+	cAddBg, cAddMark = theme.Tint(green, 0.20), theme.Tint(green, 0.38)
+	cDelBg, cDelMark = theme.Tint(red, 0.18), theme.Tint(red, 0.38)
+}
+
+// vivid is the colour hex at full brightness and 70% saturation, its hue kept. A light theme darkens its green and
+// red to read as text on white; mixed into the background as they are, they would only grey it.
+func vivid(hex string) string {
+	c, err := colorful.Hex(hex)
+	if err != nil {
+		return hex
+	}
+	h, _, _ := c.Hsv()
+	return colorful.Hsv(h, 0.7, 1).Hex()
 }
 
 // Options are how a viewer is shown.

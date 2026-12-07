@@ -259,3 +259,17 @@ func TestNothingToShowIsTheMascotWaiting(t *testing.T) {
 		t.Errorf("a pane too small for the bot:\n%s", v)
 	}
 }
+
+// A light theme's dark text green and a dark theme's neon green give the same wash hue.
+func TestVivid(t *testing.T) {
+	for in, want := range map[string]string{
+		"#4dff88": "#4dff88", // Hot Neon Soft's green, already vivid
+		"#ff4d6d": "#ff4d6d",
+		"#057c38": "#4dff99", // Hot Neon Light's green
+		"#d2164a": "#ff4d7e",
+	} {
+		if got := vivid(in); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
