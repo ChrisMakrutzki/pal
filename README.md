@@ -107,7 +107,7 @@ To open the prompt with a key, see [`examples/rex/pal.lua`](examples/rex/pal.lua
 | `open github`, `open pr`, `open issue`, `open finder` | open a worktree or its PR in GitHub or Finder (Finder: macOS only) |
 | `skill install`, `skill show` | install the [agent skill](#the-agent-skill), or print it |
 
-Every command takes `--json` for scripts and agents and `--dry-run` to print its steps without running them. Exit status is 0 when it worked, 1 when a step failed and 2 for a usage error.
+Every command takes `--json` for scripts and agents and `--dry-run` to print its steps without running them. `--on <machine>` runs it on another of your machines, through the terminal app (Rex: a `rex hosts` label, the herdr app: an `hc` machine), with the pal installed there. Exit status is 0 when it worked, 1 when a step failed and 2 for a usage error.
 
 ## Configuration
 

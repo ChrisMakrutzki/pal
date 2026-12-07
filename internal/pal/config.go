@@ -46,7 +46,7 @@ import (
 // $DIR, $WORKTREE, $MAIN and $HOST; sh and set steps get them in their environment instead.
 
 // globalFlags are pal's own options, taken from anywhere on the command line before --, so no command can use them.
-var globalFlags = []string{"--host", "--session", "--json", "--dry-run", "--detach", "--popup", "--prefill", "--help"}
+var globalFlags = []string{"--host", "--on", "--session", "--json", "--dry-run", "--detach", "--popup", "--prefill", "--help"}
 
 // Reserved are the first words no command can have: pal's own subcommands.
 var Reserved = []string{"list", "complete", "help"}
@@ -54,6 +54,7 @@ var Reserved = []string{"list", "complete", "help"}
 // Globals are pal's own options, which go anywhere on a command line up to a "--": the CLI's, and the prompt's.
 type Globals struct {
 	Dir, Host, Session   string
+	On                   string // the machine to run the command on, through the terminal app
 	JSON, DryRun, Detach bool
 	Popup, Help          bool
 	Prefill              string // the prompt's line to start with
@@ -91,6 +92,8 @@ func GlobalWords(args []string) (g Globals, own, rest []string, err error) {
 			g.Dir, err = value(&i, name)
 		case "--host":
 			g.Host, err = value(&i, name)
+		case "--on":
+			g.On, err = value(&i, name)
 		case "--session":
 			g.Session, err = value(&i, name)
 		case "--json":
@@ -125,11 +128,32 @@ func (g Globals) Over(o Globals) Globals {
 	if o.Host != "" {
 		g.Host = o.Host
 	}
+	if o.On != "" {
+		g.On = o.On
+	}
 	if o.Session != "" {
 		g.Session = o.Session
 	}
 	g.JSON, g.DryRun, g.Detach, g.Help = g.JSON || o.JSON, g.DryRun || o.DryRun, g.Detach || o.Detach, g.Help || o.Help
 	return g
+}
+
+// Forward is args for pal on the machine --on names: without --on, which would send them on again, and --popup,
+// whose wait for enter is for the popup here.
+func Forward(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--":
+			return append(out, args[i:]...)
+		case a == "--on":
+			i++
+		case strings.HasPrefix(a, "--on=") || a == "--popup":
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // UserDir is where the user's command files live.

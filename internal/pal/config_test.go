@@ -182,3 +182,24 @@ func TestCheckAction(t *testing.T) {
 		}
 	}
 }
+
+func TestOn(t *testing.T) {
+	args := []string{"agent", "--on", "box", "send", "--popup", "b1", "hi", "--", "--on", "x"}
+	g, rest, err := SplitGlobals(args)
+	if err != nil || g.On != "box" || !g.Popup || !slices.Equal(rest, []string{"agent", "send", "b1", "hi", "--", "--on", "x"}) {
+		t.Errorf("%+v %q %v", g, rest, err)
+	}
+	if g, _, _ := SplitGlobals([]string{"--on=box", "agent", "list"}); g.On != "box" {
+		t.Errorf("--on=: %+v", g)
+	}
+	// what pal on box runs: the same words, but for where to run them and the popup's wait
+	if got := Forward(args); !slices.Equal(got, []string{"agent", "send", "b1", "hi", "--", "--on", "x"}) {
+		t.Errorf("forward: %q", got)
+	}
+	if got := Forward([]string{"--on=box", "--json", "agent", "list"}); !slices.Equal(got, []string{"--json", "agent", "list"}) {
+		t.Errorf("forward --on=: %q", got)
+	}
+	if err := check(Command{Name: "x", Steps: []string{"sh true"}, Args: []Arg{{Name: "on", Flag: true}}}); err == nil {
+		t.Error("a command's --on passed")
+	}
+}

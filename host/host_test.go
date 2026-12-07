@@ -26,3 +26,9 @@ func TestTerminalsForNone(t *testing.T) {
 		t.Errorf("none: %#v", n)
 	}
 }
+
+func TestRunOnNeedsAnApp(t *testing.T) {
+	if _, err := RunOn(None{}, "box", []string{"pal"}); err == nil || !strings.Contains(err.Error(), "no terminal app to reach box") {
+		t.Errorf("err %v", err)
+	}
+}

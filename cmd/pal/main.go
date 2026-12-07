@@ -8,7 +8,7 @@
 //	pal help <command…>             a command's usage, arguments and steps
 //	pal                             the prompt (at a terminal)
 //
-// Flags (anywhere): -C dir, --host app|none|auto[,…], --session id, --json, --dry-run, --detach, --help.
+// Flags (anywhere): -C dir, --host app|none|auto[,…], --on machine, --session id, --json, --dry-run, --detach, --help.
 // Exit status: 0 done, 1 a step failed, 2 a usage error (unknown command, missing or bad argument).
 package main
 
@@ -50,6 +50,8 @@ flags:
   --host h      {hosts}, or auto (detected; the default, none in a plain terminal); several,
                 comma-separated, are tried in order: auto,<app> is the detected app, else that one
   -h, --help    this, or with a command its usage
+  --on m        run the command on machine m (Rex: a rex hosts label; herdr app: an hc machine) with the pal
+                there, and print what it prints
   --session id  the app's session whose tabs run configurations use (default: the one pal runs in); an app
                 without sessions refuses it
   --json        print the result as JSON; never prompts, captures step output
@@ -74,7 +76,29 @@ func dispatch(args []string) int {
 	if err != nil {
 		return fail(g, err)
 	}
+	if g.On != "" {
+		return pause(g, on(g, os.Args[1:]))
+	}
 	return pause(g, run(g, args, true))
+}
+
+// on runs pal with words (pal's options among them) on the machine --on names, through the terminal app, and
+// passes on what it prints and its exit status.
+func on(g pal.Globals, words []string) int {
+	h, err := host.DetectOrNone(g.Host, host.Options{Session: g.Session})
+	if err != nil {
+		return fail(g, &pal.UsageError{Msg: err.Error()})
+	}
+	r, err := host.RunOn(h, g.On, append([]string{"pal"}, pal.Forward(words)...))
+	if err != nil {
+		return fail(g, err)
+	}
+	os.Stdout.Write(r.Stdout)
+	os.Stderr.Write(r.Stderr)
+	if r.Code == 127 && len(r.Stdout) == 0 {
+		fmt.Fprintf(os.Stderr, "pal: is pal installed on %s, on its login shell's PATH?\n", g.On)
+	}
+	return r.Code
 }
 
 // run does what args say with the options g: pal's own subcommands, a command, or with none (and mayPrompt) the
@@ -120,11 +144,14 @@ func run(g pal.Globals, args []string, mayPrompt bool) int {
 			return fail(g, err)
 		}
 		fmt.Fprintln(os.Stderr, "› "+line)
-		typed, words, err := pal.SplitGlobals(words) // the line takes pal's options too: --dry-run, --json, -C …
+		typed, rest, err := pal.SplitGlobals(words) // the line takes pal's options too: --dry-run, --json, -C …
 		if err != nil {
 			return fail(g, err)
 		}
-		return run(g.Over(typed), words, false)
+		if typed.On != "" {
+			return on(g.Over(typed), words)
+		}
+		return run(g.Over(typed), rest, false)
 	}
 	if g.Help { // pal space new --help
 		keep = true

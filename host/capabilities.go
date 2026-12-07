@@ -73,3 +73,24 @@ func ProgramsFor(h Host) (Programs, error) {
 type Detacher interface {
 	Detached() (pid int, log string)
 }
+
+// WithMachines is an app that reaches the user's other machines.
+type WithMachines interface {
+	// RunOn runs argv on machine, its programs found on the PATH of the login shell there, and returns what argv
+	// wrote and its exit status. err is for a machine argv could not be run on.
+	RunOn(machine string, argv []string) (Ran, error)
+}
+
+// Ran is what a command run on another machine wrote, and its exit status.
+type Ran struct {
+	Stdout, Stderr []byte
+	Code           int
+}
+
+// RunOn runs argv on machine through the app h; the plain terminal reaches no other machine.
+func RunOn(h Host, machine string, argv []string) (Ran, error) {
+	if w, ok := h.(WithMachines); ok {
+		return w.RunOn(machine, argv)
+	}
+	return Ran{}, fmt.Errorf("--on: no terminal app to reach %s through (Rex, the herdr app)", machine)
+}
