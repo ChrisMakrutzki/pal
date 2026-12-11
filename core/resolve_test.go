@@ -3,6 +3,7 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -84,6 +85,61 @@ func TestCheckoutFor(t *testing.T) {
 		got, err := CheckoutFor(tt.from, tt.t)
 		if got != tt.want || (err == nil) != (tt.want != "") {
 			t.Errorf("CheckoutFor(%s, %+v) = %q, %v; want %q", filepath.Base(tt.from), tt.t, got, err, tt.want)
+		}
+	}
+}
+
+func TestFreshBase(t *testing.T) {
+	root := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := Run(dir, "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	origin, main, other := filepath.Join(root, "origin.git"), filepath.Join(root, "main"), filepath.Join(root, "other")
+	git(root, "init", "-q", "--bare", "-b", "main", origin)
+	git(root, "clone", "-q", origin, other)
+	git(other, "commit", "-q", "--allow-empty", "-m", "one")
+	git(other, "push", "-q", "origin", "HEAD:main")
+	git(root, "clone", "-q", origin, main)
+	git(other, "commit", "-q", "--allow-empty", "-m", "two")
+	git(other, "push", "-q", "origin", "HEAD:main")
+	tip := git(other, "rev-parse", "HEAD")
+	old := git(main, "rev-parse", "refs/remotes/origin/main")
+	if old == tip {
+		t.Fatal("setup: origin/main already at the tip")
+	}
+
+	for _, ref := range []string{"main", old} { // local refs: no fetch
+		if err := freshBase(main, ref); err != nil {
+			t.Errorf("freshBase(%s): %v", ref, err)
+		}
+		if got := git(main, "rev-parse", "refs/remotes/origin/main"); got != old {
+			t.Errorf("freshBase(%s) fetched: origin/main = %s", ref, got)
+		}
+	}
+	if err := freshBase(main, "origin/main"); err != nil {
+		t.Fatalf("freshBase(origin/main): %v", err)
+	}
+	if got := git(main, "rev-parse", "refs/remotes/origin/main"); got != tip {
+		t.Errorf("origin/main = %s, want %s", got, tip)
+	}
+	for _, ref := range []string{"origin/nope", "nope"} {
+		if err := freshBase(main, ref); err == nil || !strings.Contains(err.Error(), ref) {
+			t.Errorf("freshBase(%s) = %v, want an error naming it", ref, err)
+		}
+	}
+}
+
+func TestResolveBaseOnlyForNewBranch(t *testing.T) {
+	dir := t.TempDir()
+	for _, tg := range []Target{{Kind: "pr", Key: "1"}, {Kind: "path", Key: dir}} {
+		_, _, err := Resolve(dir, tg, "origin/main", func(string) {})
+		if err == nil || !strings.Contains(err.Error(), "only for a new branch") {
+			t.Errorf("Resolve(%v, base) = %v", tg, err)
 		}
 	}
 }

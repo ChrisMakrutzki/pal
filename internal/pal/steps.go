@@ -32,6 +32,10 @@ var (
 	}
 )
 
+// baseArg is the ref a new branch starts from, for space new and the space.open it runs.
+var baseArg = Arg{Name: "base", Flag: true,
+	Description: "start a new branch from this ref instead of the default branch; a remote's branch (origin/main) is fetched first"}
+
 func timeoutArg(seconds, what string) Arg {
 	return Arg{Name: "timeout", Flag: true, Default: seconds, Description: "seconds " + what}
 }
@@ -45,7 +49,8 @@ func init() {
 				{Name: "dir", Flag: true, Bool: true, Description: "the target is a directory, also a relative one"}},
 				agentFlags...),
 				Arg{Name: "command", Flag: true, Description: "a new space's first tab runs this instead of a shell, e.g. a board"},
-				Arg{Name: "replace", Flag: true, Bool: true, Description: "close a space already showing it and make it anew"})},
+				Arg{Name: "replace", Flag: true, Bool: true, Description: "close a space already showing it and make it anew"},
+				baseArg)},
 		{Name: "space.list", Shows: true, Reads: true, Run: spaceList,
 			Description: "the project's checkouts (main first): branch, path, whether a space shows it"},
 		{Name: "space.close", Run: spaceClose, Args: []Arg{worktreeArg},
@@ -155,7 +160,11 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	so := space.Options{NoFocus: s.Bool("no_focus"), Task: s.Str("task"), Command: s.Str("command"), Replace: s.Bool("replace")}
+	so := space.Options{NoFocus: s.Bool("no_focus"), Task: s.Str("task"), Command: s.Str("command"), Replace: s.Bool("replace"),
+		Base: s.Str("base")}
+	if so.Base != "" && t.Kind == "path" {
+		return nil, fmt.Errorf("--base: only for a new branch")
+	}
 	if a := s.Str("agent"); a != "" {
 		so.Agent = strings.Fields(a)
 	} else if so.Task != "" {
@@ -174,7 +183,10 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return r, err
 	}
-	if warn != "" && r.Warning == "" {
+	if warn != "" {
+		if r.Warning != "" {
+			warn += "; " + r.Warning
+		}
 		r.Warning = warn
 	}
 	s.Vars["SPACE"], s.Vars["SPACE_BRANCH"] = r.Path, r.Branch

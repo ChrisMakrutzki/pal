@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -96,6 +97,12 @@ func defaultBranch(main string) string {
 func hasOrigin(main string) bool {
 	_, err := Run(main, "git", "remote", "get-url", "origin")
 	return err == nil
+}
+
+// isRemote reports whether name is one of main's configured remotes.
+func isRemote(main, name string) bool {
+	out, err := Run(main, "git", "remote")
+	return err == nil && slices.Contains(strings.Fields(out), name)
 }
 
 var originRe = regexp.MustCompile(`github\.com[:/]([^/]+)/(.+?)(?:\.git)?$`)
