@@ -159,9 +159,34 @@ func TestFreshBase(t *testing.T) {
 func TestResolveBaseOnlyForNewBranch(t *testing.T) {
 	dir := t.TempDir()
 	for _, tg := range []Target{{Kind: "pr", Key: "1"}, {Kind: "path", Key: dir}} {
-		_, _, err := Resolve(dir, tg, "origin/main", func(string) {})
+		_, err := Resolve(dir, tg, "origin/main", func(string) {})
 		if err == nil || !strings.Contains(err.Error(), "only for a new branch") {
 			t.Errorf("Resolve(%v, base) = %v", tg, err)
 		}
+	}
+}
+
+// An existing branch with --base is refused before anything is made: it would open as it is, not start from base.
+func TestResolveBaseRefusesAnExistingBranch(t *testing.T) {
+	main := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := Run(main, "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "one")
+	git("branch", "feature/old-#7")
+	for _, tg := range []Target{{Kind: "branch", Key: "feature/old-#7"}, {Kind: "new", Key: "feature/old-#7"}, {Kind: "issue", Key: "7"}} {
+		_, err := Resolve(main, tg, "main", func(string) {})
+		if err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Errorf("Resolve(%v, base) = %v, want already exists", tg, err)
+		}
+	}
+	if got := git("worktree", "list", "--porcelain"); strings.Count(got, "worktree ") != 1 {
+		t.Errorf("a worktree was made:\n%s", got)
 	}
 }

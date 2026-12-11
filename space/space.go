@@ -86,11 +86,11 @@ func Open(h host.Host, dir string, t core.Target, o Options, step func(string)) 
 		step = func(string) {}
 	}
 	step("resolving " + t.Kind)
-	w, warning, err := core.Resolve(dir, t, o.Base, step)
+	w, err := core.Resolve(dir, t, o.Base, step)
 	if err != nil {
 		return Result{}, err
 	}
-	r := Result{Host: h.Name(), Path: w.Path, Branch: w.Branch, Main: w.Main, Warning: warning}
+	r := Result{Host: h.Name(), Path: w.Path, Branch: w.Branch, Main: w.Main}
 	id, err := h.Find(w.Path)
 	if err != nil {
 		return r, err

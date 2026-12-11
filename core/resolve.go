@@ -128,56 +128,61 @@ func owns(main string, t Target) int {
 // Resolve makes the worktree for t, if it has none yet, in the repository containing dir (for a GitHub URL of
 // another repository: in that one's checkout, see CheckoutFor), and returns it. A path target is taken as it is: a
 // main checkout or an existing worktree. A new branch starts from base when it is not "" (see freshBase), else from
-// the default branch; warning says when base was ignored because the branch already exists. step reports progress.
-func Resolve(dir string, t Target, base string, step func(string)) (w Worktree, warning string, err error) {
+// the default branch; an existing branch with base is refused before anything is made, since it would not start
+// from base. step reports progress.
+func Resolve(dir string, t Target, base string, step func(string)) (Worktree, error) {
 	if base != "" && (t.Kind == "pr" || t.Kind == "path") {
-		return Worktree{}, "", fmt.Errorf("--base: only for a new branch")
+		return Worktree{}, fmt.Errorf("--base: only for a new branch")
 	}
 	if t.Kind == "path" {
 		main := ProjectRoot(t.Key)
 		branch, _ := Run(t.Key, "git", "branch", "--show-current")
-		return Worktree{t.Key, branch, main}, "", nil
+		return Worktree{t.Key, branch, main}, nil
 	}
 	main, err := CheckoutFor(ProjectRoot(dir), t)
 	if err != nil {
-		return Worktree{}, "", err
+		return Worktree{}, err
 	}
 	if !IsRepo(main) {
-		return Worktree{}, "", fmt.Errorf("not in a git repository: %s (use -C)", dir)
+		return Worktree{}, fmt.Errorf("not in a git repository: %s (use -C)", dir)
 	}
 	def := defaultBranch(main)
 	step("creating the worktree")
 	var branch string
-	ignored := false
 	switch t.Kind {
 	case "new":
-		branch, ignored, err = newBranch(main, def, base, t.Key)
+		branch, err = newBranch(main, def, base, t.Key)
 	case "pr":
 		branch, err = prBranch(main, t.Key)
 	case "issue":
-		branch, ignored, err = issueBranch(main, def, base, t.Key, t.Repo)
+		branch, err = issueBranch(main, def, base, t.Key, t.Repo)
 	default:
 		if !branchExists(main, t.Key) { // a name no branch has yet: a new branch
-			branch, ignored, err = newBranch(main, def, base, t.Key)
+			branch, err = newBranch(main, def, base, t.Key)
 			break
 		}
-		branch, ignored = t.Key, base != ""
+		if base != "" {
+			return Worktree{}, baseExists(base, t.Key)
+		}
+		branch = t.Key
 		_, err = Run(main, "wt", "-C", main, "switch", branch, "--no-cd", "--no-hooks", "-y")
 	}
 	if err != nil {
-		return Worktree{}, "", err
-	}
-	if ignored {
-		warning = fmt.Sprintf("--base %s ignored: branch %s already exists", base, branch)
+		return Worktree{}, err
 	}
 	path, err := worktreePath(main, branch)
 	if err != nil {
-		return Worktree{}, "", err
+		return Worktree{}, err
 	}
 	if path == "" {
-		return Worktree{}, "", fmt.Errorf("no worktree found for %s", branch)
+		return Worktree{}, fmt.Errorf("no worktree found for %s", branch)
 	}
-	return Worktree{path, branch, main}, warning, nil
+	return Worktree{path, branch, main}, nil
+}
+
+// baseExists refuses base for a branch that already exists: it would open as it is, not start from base.
+func baseExists(base, branch string) error {
+	return fmt.Errorf("--base %s: branch %s already exists (open it without --base, or remove it first)", base, branch)
 }
 
 // branchExists reports whether main's repository has branch, locally or on origin.
@@ -231,22 +236,25 @@ func FindWorktree(main, key string) (Worktree, error) {
 }
 
 // newBranch branches off base (when not "", see freshBase) or else the default branch, or switches to the branch
-// when it already exists, so asking twice lands in the same worktree; ignored says base went unused then.
-func newBranch(main, def, base, branch string) (string, bool, error) {
+// when it already exists, so asking twice lands in the same worktree (with base: refused, see baseExists).
+func newBranch(main, def, base, branch string) (string, error) {
 	if _, err := Run(main, "git", "rev-parse", "--verify", "-q", "refs/heads/"+branch); err == nil {
+		if base != "" {
+			return "", baseExists(base, branch)
+		}
 		_, err := Run(main, "wt", "-C", main, "switch", branch, "--no-cd", "--no-hooks", "-y")
-		return branch, base != "", err
+		return branch, err
 	}
 	if base != "" {
 		if err := freshBase(main, base); err != nil {
-			return "", false, err
+			return "", err
 		}
 		def = base
 	} else if hasOrigin(main) { // best effort: offline, or without an origin, the branch starts from the local default branch
 		_, _ = Run(main, "git", "fetch", "-q", "origin", def)
 	}
 	_, err := Run(main, "wt", "-C", main, "switch", "--create", branch, "--base", def, "--no-cd", "--no-hooks", "-y")
-	return branch, false, err
+	return branch, err
 }
 
 // freshBase readies ref as the base of a new branch: a remote's branch (origin/main, upstream/release/1.2) is
@@ -283,20 +291,23 @@ func prBranch(main, n string) (string, error) {
 	return pr.HeadRefName, err
 }
 
-// issueBranch reuses an existing branch ending in -#<n> (ignored: base went unused), else branches off base or the
+// issueBranch reuses an existing branch ending in -#<n> (with base: refused, see baseExists), else branches off base or the
 // default branch (see newBranch). The issue is repo's (the one its URL named), else the project's issues_repo's, else
 // the repository's own.
-func issueBranch(main, def, base, n, repo string) (string, bool, error) {
+func issueBranch(main, def, base, n, repo string) (string, error) {
 	out, _ := Run(main, "git", "branch", "--format=%(refname:short)")
 	for _, b := range strings.Fields(out) {
 		if strings.HasSuffix(b, "-#"+n) {
+			if base != "" {
+				return "", baseExists(base, b)
+			}
 			_, err := Run(main, "wt", "-C", main, "switch", b, "--no-cd", "--no-hooks", "-y")
-			return b, base != "", err
+			return b, err
 		}
 	}
 	cfg, err := LoadConfig(main)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if repo == "" {
 		repo = cfg.IssuesRepo
@@ -304,7 +315,7 @@ func issueBranch(main, def, base, n, repo string) (string, bool, error) {
 	if repo == "" {
 		var err error
 		if repo, err = repoSlug(main); err != nil {
-			return "", false, err
+			return "", err
 		}
 	}
 	var issue struct {
@@ -312,7 +323,7 @@ func issueBranch(main, def, base, n, repo string) (string, bool, error) {
 		Labels []struct{ Name string }
 	}
 	if err := gh(main, &issue, "issue", "view", n, "--repo", repo, "--json", "title,labels"); err != nil {
-		return "", false, err
+		return "", err
 	}
 	typ := "feature"
 labels:

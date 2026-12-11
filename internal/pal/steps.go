@@ -41,7 +41,7 @@ var (
 
 // baseArg is the ref a new branch starts from, for space new and the space.open it runs.
 var baseArg = Arg{Name: "base", Flag: true,
-	Description: "start a new branch from this ref instead of the default branch; a remote's branch (origin/main) is fetched first"}
+	Description: "start a new branch from this ref instead of the default branch; a remote's branch (origin/main) is fetched first; a branch that already exists is refused"}
 
 func timeoutArg(seconds, what string) Arg {
 	return Arg{Name: "timeout", Flag: true, Default: seconds, Description: "seconds " + what}
