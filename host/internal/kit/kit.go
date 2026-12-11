@@ -62,8 +62,8 @@ func LoginShell() string {
 	return "/bin/zsh"
 }
 
-// ClaudeStatus is the status claude records for its process pid (busy → working) and since when, "" when pid is no
-// claude.
+// ClaudeStatus is the status claude records for its process pid (busy → working, waiting on a prompt or question →
+// blocked, idle) and since when, "" when pid is no claude.
 func ClaudeStatus(pid int) (string, time.Time) {
 	home, _ := os.UserHomeDir()
 	b, err := os.ReadFile(filepath.Join(home, ".claude", "sessions", fmt.Sprintf("%d.json", pid)))
@@ -81,8 +81,11 @@ func ClaudeStatus(pid int) (string, time.Time) {
 	if r.Updated > 0 {
 		since = time.UnixMilli(r.Updated)
 	}
-	if r.Status == "busy" {
+	switch r.Status {
+	case "busy":
 		return "working", since
+	case "waiting":
+		return "blocked", since
 	}
 	return r.Status, since
 }

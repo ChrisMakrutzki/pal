@@ -24,6 +24,9 @@ type AgentState struct {
 type AgentResult struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
+	// NeedsYou is true exactly when the agent stopped blocked on a prompt or question. Unlike agent list's needs_you
+	// it leaves out done: a finished turn is what a wait is for, not something for the user.
+	NeedsYou bool `json:"needs_you,omitempty"`
 }
 
 // agentPlaces are the places with an agent, in places' order (needs-you first).
@@ -64,7 +67,12 @@ func (l AgentList) Text() string {
 	})
 }
 
-func (r AgentResult) Text() string { return r.ID + ": " + r.Status }
+func (r AgentResult) Text() string {
+	if r.NeedsYou {
+		return r.ID + ": " + r.Status + ", needs you"
+	}
+	return r.ID + ": " + r.Status
+}
 
 func agentList(c *Ctx, s *Step) (any, error) {
 	ps, err := agentPlaces(c)
@@ -102,7 +110,7 @@ func agentSend(c *Ctx, s *Step) (any, error) {
 	}
 	if !s.Bool("wait") {
 		st, _ := a.Status(id)
-		return AgentResult{id, st}, nil
+		return AgentResult{ID: id, Status: st, NeedsYou: st == "blocked"}, nil
 	}
 	timeout, err := s.Seconds("timeout")
 	if err != nil {
@@ -110,7 +118,7 @@ func agentSend(c *Ctx, s *Step) (any, error) {
 	}
 	c.progress("waiting for its turn to end")
 	st, err := host.WaitAgent(a, id, true, timeout)
-	return AgentResult{id, st}, err
+	return AgentResult{ID: id, Status: st, NeedsYou: st == "blocked"}, err
 }
 
 func agentWait(c *Ctx, s *Step) (any, error) {
@@ -122,8 +130,8 @@ func agentWait(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := host.WaitAgent(a, s.Str("agent"), false, timeout)
-	return AgentResult{s.Str("agent"), st}, err
+	st, err := host.WaitAgent(a, s.Str("agent"), s.Bool("after_start"), timeout)
+	return AgentResult{ID: s.Str("agent"), Status: st, NeedsYou: st == "blocked"}, err
 }
 
 func agentRead(c *Ctx, s *Step) (any, error) {
