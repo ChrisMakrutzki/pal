@@ -14,17 +14,24 @@ type Agents interface {
 	Status(id string) (string, error)
 }
 
-// WaitAgent waits until the agent at id stops working, up to timeout, and returns its status then. afterSend first
-// gives a message just sent up to 20 seconds to start a turn, so an agent that hasn't picked it up yet doesn't count
-// as done.
-func WaitAgent(a Agents, id string, afterSend bool, timeout time.Duration) (string, error) {
+// WaitAgent waits until the agent at id stops working, up to timeout, and returns its status then. It returns as
+// soon as the agent is blocked (on a permission prompt or other question): that needs the user, not more waiting.
+// afterStart waits for the turn that is starting (a message just sent) instead of taking the agent as it is now: it
+// first gives a turn up to 20 seconds (or timeout, if shorter) to show, as working, blocked or any other status than
+// the one read first (a turn that ran between two reads), and fails when none does, so "never started" doesn't read
+// as "done".
+func WaitAgent(a Agents, id string, afterStart bool, timeout time.Duration) (string, error) {
 	deadline := time.Now().Add(timeout)
 	st, err := a.Status(id)
 	if err != nil {
 		return "", err
 	}
-	if afterSend {
-		for start := time.Now(); st != "working" && time.Since(start) < 20*time.Second; {
+	if afterStart {
+		window, first := min(20*time.Second, timeout), st
+		for start := time.Now(); st == first && st != "working" && st != "blocked"; {
+			if time.Since(start) >= window {
+				return st, fmt.Errorf("the agent did not start a turn within %s", window)
+			}
 			time.Sleep(time.Second)
 			if st, err = a.Status(id); err != nil {
 				return "", err
