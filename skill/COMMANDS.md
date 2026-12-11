@@ -65,7 +65,7 @@ description = "the PR to review"
 
 ### Arguments
 
-Positional in order, unless `flag = true` (`--name value`; pal's own `--host`, `--session`, `--json`, `--dry-run`, `--detach`, `--popup` and `--help` are taken); `bool = true` on a flag makes a switch whose value is `true` or `false`. `optional = true` or a `default` (may use `$WORKTREE` and the other context variables) makes one optional; required ones come first. `rest = true` on the last positional one makes it text that takes the words after it too, so a message needs no quotes (`agent send <agent> <text…>`).
+Positional in order, unless `flag = true` (`--name value`; pal's own `--host`, `--session`, `--json`, `--dry-run`, `--detach`, `--popup` and `--help` are taken); `bool = true` on a flag makes a switch whose value is `true` or `false`. `optional = true` or a `default` (may use `$WORKTREE` and the other context variables) makes one optional; required ones come first. `repeat = true` on a flag that takes a value lets it be given more than once; the values reach a step joined by newlines. `rest = true` on the last positional one makes it text that takes the words after it too, so a message needs no quotes (`agent send <agent> <text…>`).
 
 Values come from `complete`: `target` (pr:N, issue:N, branches: what `space new` takes), `pr`, `issue`, `branch`, `worktree` (this project's), `checkout` (any project's worktrees and main checkouts), `dir` (folders, browsed as typed), `folder` (a checkout, or any folder once a path is typed: what `space open` takes), `project`, `run`, `port`, `agent`, `place`, or `enum` with `options = [...]`. `options_command` is a shell command printing `value<TAB>detail` lines and works with any of them.
 

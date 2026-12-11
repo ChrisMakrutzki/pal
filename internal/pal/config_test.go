@@ -83,6 +83,8 @@ func TestCheck(t *testing.T) {
 			Args: []Arg{{Name: "a", Optional: true}, {Name: "b"}}},
 		"unterminated quote": {Name: "x", Steps: []string{`open.url "abc`}},
 		"pal's own flag":     {Name: "x", Steps: []string{"sh true"}, Args: []Arg{{Name: "json", Flag: true, Bool: true}}},
+		"repeat positional":  {Name: "x", Steps: []string{"sh true"}, Args: []Arg{{Name: "a", Repeat: true}}},
+		"repeat switch":      {Name: "x", Steps: []string{"sh true"}, Args: []Arg{{Name: "a", Flag: true, Bool: true, Repeat: true}}},
 	} {
 		if check(c) == nil {
 			t.Errorf("%s: accepted", name)
@@ -91,7 +93,7 @@ func TestCheck(t *testing.T) {
 	if err := check(Command{Name: "x", Steps: []string{"sh\necho multi-line", "set\tX echo y", `sh echo "open`}}); err != nil {
 		t.Errorf("raw steps split at any whitespace, quotes left to sh: %v", err)
 	}
-	if err := check(Command{Name: "x", Steps: []string{"sh true"}, Args: []Arg{{Name: "a"}, {Name: "f", Flag: true, Bool: true}}}); err != nil {
+	if err := check(Command{Name: "x", Steps: []string{"sh true"}, Args: []Arg{{Name: "a"}, {Name: "f", Flag: true, Bool: true}, {Name: "r", Flag: true, Repeat: true}}}); err != nil {
 		t.Errorf("valid: %v", err)
 	}
 }

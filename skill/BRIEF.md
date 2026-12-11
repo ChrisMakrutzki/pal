@@ -36,7 +36,7 @@ Then:
 ## 4. Open
 
 ```sh
-pal -C MAIN space new <target> --agent "claude --model <alias>" --task "$(cat <brief>)" --no-focus --json
+pal -C MAIN space new <target> --agent claude --model <alias> --task "$(cat <brief>)" --no-focus --json
 ```
 
 `--no-focus` keeps the user where they are. `result` has `space_id`, `path`, `branch`, `created`, and `warning` when the app could not be made to show a space or (plain terminal) could not start the agent.

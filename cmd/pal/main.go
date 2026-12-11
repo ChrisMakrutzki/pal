@@ -448,7 +448,7 @@ func completeZsh(c *pal.Ctx, reg *pal.Registry, args []string) int {
 			set[n] = true
 		}
 		for _, f := range cmd.Args {
-			if f.Flag && !set[f.FlagName()] {
+			if f.Flag && (!set[f.FlagName()] || f.Repeat) {
 				line(f.FlagName(), f.Description)
 			}
 		}

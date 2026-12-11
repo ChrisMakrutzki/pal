@@ -59,6 +59,9 @@ type Arg struct {
 	// Rest: the last positional argument, text that takes the words after it too, so a message needs no quotes
 	// (agent send a1 look at the failing test).
 	Rest bool `json:"rest,omitempty" toml:"rest"`
+	// Repeat: a flag that may be given more than once, each time adding a value (--allow-dir /a --allow-dir /b). The
+	// values are kept joined with newlines; a step reads them with Step.List.
+	Repeat bool `json:"repeat,omitempty" toml:"repeat"`
 }
 
 // FlagName is how the argument is written as an option: --no-focus for no_focus.
@@ -77,6 +80,9 @@ func usageOf(name string, args []Arg) string {
 			p = a.FlagName()
 		case a.Flag:
 			p = a.FlagName() + " <" + strings.ReplaceAll(a.Name, "_", "-") + ">"
+			if a.Repeat {
+				p += "…"
+			}
 		case a.Rest:
 			p = "<" + a.Name + "…>"
 		default:
@@ -266,6 +272,9 @@ func bindArgs(cmd *Command, name string, args []Arg, tokens []string, value []bo
 	put := func(a Arg, val string) {
 		if step && val == "" {
 			return
+		}
+		if a.Repeat && set[a.Name] {
+			val = v.Named[a.Name] + "\n" + val
 		}
 		v.Named[a.Name], set[a.Name] = val, true
 	}

@@ -72,7 +72,7 @@ Then install the [agent skill](#the-agent-skill) with `pal skill install`.
 - [worktrunk](https://github.com/max-sixty/worktrunk) (`wt`): pal makes and removes worktrees through it.
 - Your repositories' main checkouts in one folder, `~/projects` unless you set `PAL_PROJECTS`. pal looks there for projects to pick and for the checkout a PR or issue URL belongs to.
 - Optional: the [GitHub CLI](https://cli.github.com) (`gh`) for PRs and issues.
-- Optional: `claude`, `codex` or `pi` for agents. pal offers only the ones it finds on PATH, and a `--task` without `--agent` goes to the first of them in that order.
+- Optional: `claude`, `codex` or `pi` for agents. pal offers only the ones it finds on PATH, and a `--task` without `--agent` goes to the first of them in that order. `--model` and `--allow-dir` are passed in each agent's own spelling.
 - Optional: [Rex](https://www.superlogical.com) or the [herdr app](https://herdr.dev/), for spaces, tabs and the floating prompt.
 
 ## Terminal apps
