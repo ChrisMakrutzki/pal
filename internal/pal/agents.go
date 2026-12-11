@@ -2,6 +2,10 @@ package pal
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -84,7 +88,38 @@ func agentList(c *Ctx, s *Step) (any, error) {
 		out = append(out, AgentState{ID: x.ID, Label: placeLabel(x), Agent: x.Agent, Status: x.Status, Since: x.Since,
 			NeedsYou: x.NeedsYou(), Dir: x.Dir, Current: x.Current})
 	}
-	return out, nil
+	dir := s.Str("dir")
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		home, _ := os.UserHomeDir()
+		dir = home + dir[1:]
+	}
+	if dir != "" && !filepath.IsAbs(dir) {
+		dir = filepath.Join(c.Dir, dir)
+	}
+	return filterAgents(out, dir, s.Str("label")), nil
+}
+
+// filterAgents keeps the agents in dir or below it and whose label contains label (any case); "" doesn't filter.
+// It keeps l's order and is never nil.
+func filterAgents(l AgentList, dir, label string) AgentList {
+	if dir != "" {
+		dir = filepath.Clean(dir)
+	}
+	label = strings.ToLower(label)
+	out := AgentList{}
+	for _, a := range l {
+		if dir != "" {
+			d := filepath.Clean(a.Dir)
+			if a.Dir == "" || d != dir && !strings.HasPrefix(d, strings.TrimSuffix(dir, "/")+"/") {
+				continue
+			}
+		}
+		if label != "" && !strings.Contains(strings.ToLower(a.Label), label) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 func agentCandidates(c *Ctx) ([]Candidate, error) {
@@ -130,8 +165,24 @@ func agentWait(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := host.WaitAgent(a, s.Str("agent"), s.Bool("after_start"), timeout)
-	return AgentResult{ID: s.Str("agent"), Status: st, NeedsYou: st == "blocked"}, err
+	var ids []string
+	for _, id := range strings.Fields(s.Str("agent")) {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 1 {
+		st, err := host.WaitAgent(a, ids[0], s.Bool("after_start"), timeout)
+		return AgentResult{ID: ids[0], Status: st, NeedsYou: st == "blocked"}, err
+	}
+	if s.Bool("after_start") {
+		return nil, fmt.Errorf("--after-start waits on one agent, not %d", len(ids))
+	}
+	id, st, err := host.WaitAgents(a, ids, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return AgentResult{ID: id, Status: st, NeedsYou: st == "blocked"}, nil
 }
 
 func agentRead(c *Ctx, s *Step) (any, error) {

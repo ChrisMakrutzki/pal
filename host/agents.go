@@ -3,6 +3,7 @@ package host
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -48,6 +49,30 @@ func WaitAgent(a Agents, id string, afterStart bool, timeout time.Duration) (str
 		}
 	}
 	return st, nil
+}
+
+// WaitAgents waits until one of the agents at ids stops working, up to timeout, and returns the first of them (in
+// ids' order) that did, with its status. A Status error for any of them ends the wait.
+func WaitAgents(a Agents, ids []string, timeout time.Duration) (id, status string, err error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, id := range ids {
+			st, err := a.Status(id)
+			if err != nil {
+				if !strings.Contains(err.Error(), id) {
+					err = fmt.Errorf("%s: %w", id, err)
+				}
+				return "", "", err
+			}
+			if st != "working" {
+				return id, st, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return "", "", fmt.Errorf("none of %s stopped working after %s", strings.Join(ids, ", "), timeout)
+		}
+		time.Sleep(1500 * time.Millisecond)
+	}
 }
 
 // ErrNoStatus is what Status wraps when an agent runs at id but the app can't tell what it is doing (Rex knows only

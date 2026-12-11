@@ -101,7 +101,7 @@ To open the prompt with a key, see [`examples/rex/pal.lua`](examples/rex/pal.lua
 | `run start`, `run stop`, `run logs`, `run wait`, `run list` | the project's run configurations (dev servers) |
 | `port list`, `port stop` | the dev servers running in any of the project's worktrees |
 | `status`, `branch update` | where a worktree stands; fetch and rebase it onto the default branch |
-| `agent start`, `agent list`, `agent send`, `agent read`, `agent wait`, `go` | start, list, message and wait on agents; `go` jumps to the one that needs you |
+| `agent start`, `agent list`, `agent send`, `agent read`, `agent wait`, `go` | start, list (filtered by `--dir`, `--label`), message and wait on agents (the first of several); `go` jumps to the one that needs you |
 | `diff show`, `doc show` | a diff or a Markdown file beside the terminal, where you can comment on lines and approve |
 | `claude update`, `claude restart` | upgrade Claude Code and restart the idle agents that run an older version |
 | `open github`, `open pr`, `open issue`, `open finder` | open a worktree or its PR in GitHub or Finder (Finder: macOS only) |
