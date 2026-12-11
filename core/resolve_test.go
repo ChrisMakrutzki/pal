@@ -3,9 +3,31 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestRemoveArgs(t *testing.T) {
+	w := Worktree{Path: "/p/feat", Main: "/p/main"}
+	for _, tc := range []struct {
+		force bool
+		mode  BranchMode
+		flags []string
+	}{
+		{false, BranchIfMerged, nil},
+		{false, BranchDelete, []string{"-D"}},
+		{false, BranchKeep, []string{"--no-delete-branch"}},
+		{true, BranchIfMerged, []string{"-f"}},
+		{true, BranchDelete, []string{"-f", "-D"}},
+		{true, BranchKeep, []string{"-f", "--no-delete-branch"}},
+	} {
+		want := append(append([]string{"-C", "/p/main", "remove", "--foreground", "-y"}, tc.flags...), "/p/feat")
+		if got := removeArgs(w, tc.force, tc.mode); !reflect.DeepEqual(got, want) {
+			t.Errorf("removeArgs(force %v, mode %d) = %q, want %q", tc.force, tc.mode, got, want)
+		}
+	}
+}
 
 func TestParseTarget(t *testing.T) {
 	home, _ := os.UserHomeDir()

@@ -37,9 +37,9 @@ Safe or Open PR:
 pal -C MAIN space remove <path> --json
 ```
 
-It removes the worktree with worktrunk (which refuses a dirty one and deletes the branch only when merged), then closes the space and the terminals in it, dev servers included. Run it without `--force`; a refusal (exit 1, the reason in `error`) keeps the worktree and space: report it. Done when `steps[0].result.removed` is true.
+It removes the worktree with worktrunk, then closes the space and the terminals in it, dev servers included. It refuses a dirty worktree, and deletes the branch only when it is merged: contained in the default branch, or the head of a merged PR (a squash merge included). Run it without `--force` (which only allows a dirty worktree) and without branch flags (`--keep-branch` keeps even a merged branch, `--delete-branch` deletes an unmerged one); a refusal (exit 1, the reason in `error`) keeps the worktree and space: report it. Done when `steps[0].result.removed` is true.
 
-Afterwards, a Safe branch that survived because its PR was squash-merged: `git -C MAIN branch -D <branch>`, only when `gh pr list` showed `mergedAt`. Then `git -C MAIN worktree prune`.
+Afterwards: `git -C MAIN worktree prune`.
 
 At risk: remove nothing, keep the space, and list what is at risk in the report. Making it safe (commit, push, stash, discard, `-f`) is the user's call.
 

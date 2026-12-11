@@ -64,14 +64,12 @@ func classify(c *Ctx, w core.Worktree, def string, prs map[string]pr, busy map[s
 	}
 	p, ok := prs[w.Branch]
 	switch {
-	case ok && p.State == "MERGED" && p.HeadRefOid == head:
-		return true, fmt.Sprintf("PR #%d merged", p.Number), &p
-	case ok && p.State == "MERGED" && isAncestor(w.Path, head, p.HeadRefOid): // the PR got commits this copy lacks
-		return true, fmt.Sprintf("PR #%d merged", p.Number), &p
-	case ok && p.State == "MERGED" && samePatches(w.Path, p.HeadRefOid):
-		return true, fmt.Sprintf("PR #%d merged (rebased)", p.Number), &p
 	case ok && p.State == "MERGED":
-		return false, fmt.Sprintf("PR #%d merged, but commits were added since", p.Number), nil
+		covered, reason := prCovers(w.Path, head, p)
+		if !covered {
+			return false, reason, nil
+		}
+		return true, reason, &p
 	case ok && p.State == "OPEN":
 		return false, fmt.Sprintf("PR #%d open", p.Number), nil
 	}
@@ -79,6 +77,18 @@ func classify(c *Ctx, w core.Worktree, def string, prs map[string]pr, busy map[s
 		return false, n + " unpushed commits", nil
 	}
 	return false, "no merged PR", nil
+}
+
+// prCovers says whether the merged PR p holds everything of head, the HEAD of the worktree at dir, and why (not): head
+// is the PR's head, behind it (the PR got commits this copy lacks), or has its patches (the PR was rebased).
+func prCovers(dir, head string, p pr) (bool, string) {
+	switch {
+	case p.HeadRefOid == head, isAncestor(dir, head, p.HeadRefOid):
+		return true, fmt.Sprintf("PR #%d merged", p.Number)
+	case samePatches(dir, p.HeadRefOid):
+		return true, fmt.Sprintf("PR #%d merged (rebased)", p.Number)
+	}
+	return false, fmt.Sprintf("PR #%d merged, but commits were added since", p.Number)
 }
 
 // samePath compares directories after resolving symlinks (/var is /private/var on macOS).
@@ -225,7 +235,7 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 			var err error
 			if samePath(w.Path, c.Worktree) {
 				if own, err = c.Host.Find(w.Path); err == nil {
-					err = core.Remove(w, false, false)
+					err = core.Remove(w, false, core.BranchIfMerged)
 				}
 				if err == nil {
 					c.CD = c.Main // the shell's directory is gone
@@ -233,7 +243,7 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 					own = ""
 				}
 			} else {
-				_, err = space.RemoveWorktree(c.Host, w, false, false)
+				_, err = space.RemoveWorktree(c.Host, w, false, core.BranchIfMerged)
 			}
 			if err != nil {
 				item.Reason = "removal refused: " + err.Error()
