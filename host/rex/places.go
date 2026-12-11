@@ -160,12 +160,18 @@ func (places) Status(id string) (string, error) {
 	st, _ := kit.ClaudeStatus(proc.Foreground.PID)
 	if st == "" {
 		if a := foregroundAgent(proc.Foreground.PID, proc.Foreground.Name); a != "" {
-			return "", fmt.Errorf("%s runs in %s, but only claude tells Rex users whether it is working (the herdr app knows for every agent)", a, id)
+			return "", noStatus(fmt.Sprintf("%s runs in %s, but only claude tells Rex users whether it is working (the herdr app knows for every agent)", a, id))
 		}
 		return "", fmt.Errorf("no agent runs in %s", id)
 	}
 	return st, nil
 }
+
+// noStatus is an agent running whose status Rex can't tell: host.ErrNoStatus, with its own message.
+type noStatus string
+
+func (e noStatus) Error() string { return string(e) }
+func (e noStatus) Unwrap() error { return host.ErrNoStatus }
 
 // foregroundAgent is the known agent other than claude (whose session record says more) that the foreground
 // program pid named name runs, or "". Only a script runtime's command line is read, so a shell costs nothing.

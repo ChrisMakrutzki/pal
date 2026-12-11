@@ -113,6 +113,18 @@ func (t Terminals) Relabel(label, shown string) error {
 	})
 }
 
+// TabTerminal is the block (its place id) of the window labelled label, "" when there is none. A window just made
+// may take a moment to show up.
+func (t Terminals) TabTerminal(label string) (string, error) {
+	for i := 0; ; i++ {
+		_, block, err := t.window(label)
+		if err != nil || block != "" || i == 10 {
+			return block, err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // window is the window labelled label (see run.IsTab) and the block to type into, empty when there is none.
 func (t Terminals) window(label string) (win, block string, err error) {
 	var v rexView

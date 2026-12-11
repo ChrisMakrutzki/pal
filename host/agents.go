@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -40,4 +41,67 @@ func WaitAgent(a Agents, id string, afterSend bool, timeout time.Duration) (stri
 		}
 	}
 	return st, nil
+}
+
+// ErrNoStatus is what Status wraps when an agent runs at id but the app can't tell what it is doing (Rex knows only
+// claude's status). Any other Status error means no agent is up there (yet).
+var ErrNoStatus = errors.New("the app can't tell this agent's status")
+
+// SubmitTask's timing: how often it reads the status, how long it lets an agent that just turned ready settle
+// before typing, and how long a task just sent has to start a turn. Variables so tests can shorten them.
+var (
+	StatusPoll    = time.Second
+	ReadySettle   = time.Second
+	SubmitConfirm = 20 * time.Second
+)
+
+// SubmitTask gives the agent just started at id its first message: it waits up to ready for the agent to accept
+// input (a status other than working; an error or "" is an agent not up yet), sends task once, as agent send does,
+// and confirms the agent took it (it turns working). It returns the status then, "unknown" when the app can't tell
+// this agent's status (ErrNoStatus), so there is nothing to wait for or confirm. agent names it in errors. A task
+// not confirmed is never sent again: a slow status may mean it was taken after all.
+func SubmitTask(a Agents, agent, id, task string, ready time.Duration) (string, error) {
+	deadline := time.Now().Add(ready)
+	var last error
+	noStatus := false
+	for {
+		st, err := a.Status(id)
+		if noStatus = errors.Is(err, ErrNoStatus); noStatus || err == nil && st != "" && st != "working" {
+			break // running, though the app can't say what it does, or ready
+		}
+		last = err
+		if time.Now().After(deadline) {
+			why := ""
+			if last != nil {
+				why = " (" + last.Error() + ")"
+			}
+			return "", fmt.Errorf("%s in %s did not accept input within %gs%s; send the task with: pal agent send %s …",
+				agent, id, ready.Seconds(), why, id)
+		}
+		time.Sleep(StatusPoll)
+	}
+	time.Sleep(ReadySettle) // a TUI may report ready a moment before its input box takes keys
+	if err := a.Send(id, task); err != nil {
+		return "", err
+	}
+	if noStatus {
+		return "unknown", nil // nothing to confirm
+	}
+	state := ""
+	for start := time.Now(); ; time.Sleep(StatusPoll) {
+		st, err := a.Status(id)
+		switch {
+		case errors.Is(err, ErrNoStatus):
+			return "unknown", nil
+		case err != nil:
+			state = err.Error()
+		case st == "working":
+			return st, nil
+		default:
+			state = "agent is " + st
+		}
+		if time.Since(start) >= SubmitConfirm {
+			return "", fmt.Errorf("the task was not submitted to %s (%s); send it with: pal agent send %s …", id, state, id)
+		}
+	}
 }

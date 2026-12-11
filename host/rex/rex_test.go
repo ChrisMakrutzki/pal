@@ -131,3 +131,41 @@ func TestRunInTabIDTypesIntoTheWindowOfThatLabel(t *testing.T) {
 		t.Errorf("id %q, ran %q", id, c)
 	}
 }
+
+func TestTabTerminal(t *testing.T) {
+	_, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
+		if slices.Contains(cmd, "session.view") {
+			return `{"windows":[{"window_id":"w1","label":"shell","focused_block_id":"b1"},` +
+				`{"window_id":"w2","label":"claude","layers":[{"kind":"tiled","blocks":[{"block_id":"b2"}]}]}]}`, nil
+		}
+		return "", nil
+	})
+	defer restore()
+	a := Terminals{Session: "s1"}
+	if id, err := a.TabTerminal("claude"); err != nil || id != "b2" {
+		t.Errorf("claude: %q %v", id, err)
+	}
+	if id, err := a.TabTerminal("codex"); err != nil || id != "" {
+		t.Errorf("none: %q %v", id, err)
+	}
+}
+
+// Rex can tell only claude's status; another agent's is host.ErrNoStatus, not an agent missing.
+func TestStatusOfAnotherAgent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // no claude session records
+	fg := `{"foreground":{"pid":4242,"name":"codex"}}`
+	_, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
+		if slices.Contains(cmd, "block.method") {
+			return fg, nil
+		}
+		return "", nil
+	})
+	defer restore()
+	if _, err := (places{}).Status("s1 w1 b1"); !errors.Is(err, host.ErrNoStatus) || !strings.Contains(err.Error(), "codex runs in s1 w1 b1") {
+		t.Errorf("codex: %v", err)
+	}
+	fg = `{"foreground":{"pid":4243,"name":"zsh"}}`
+	if _, err := (places{}).Status("s1 w1 b1"); err == nil || errors.Is(err, host.ErrNoStatus) {
+		t.Errorf("shell: %v", err)
+	}
+}
