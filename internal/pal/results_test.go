@@ -25,6 +25,8 @@ func TestResultText(t *testing.T) {
 		"run":       {RunResult{Name: "Staging", Tab: "run: Staging", Ready: true, Port: 4200}, `started Staging in tab "run: Staging", ready, port 4200`, `{"name":"Staging"`},
 		"stopped":   {RunResult{Name: "Staging"}, "", `{"name":"Staging"}`},
 		"space":     {space.Result{Host: "rex", Path: "/p/x", Branch: "feat", SpaceID: "s", Created: true}, "created rex space for /p/x (feat)", `{"host":"rex"`},
+		"host":      {HostResult{Host: "rex", Session: ptr("s1")}, "rex (session s1)", `{"host":"rex","session":"s1"}`},
+		"no host":   {HostResult{Host: "none"}, "none", `{"host":"none","session":null}`},
 		"removed":   {space.Result{Path: "/p/x", Removed: true, SpaceID: "s"}, "removed /p/x and closed its space", `{"host":""`},
 	} {
 		if got := textOf(tc.res); got != tc.text {
@@ -83,5 +85,24 @@ func TestCheckReservedAndStepOptions(t *testing.T) {
 	}
 	if o := (Globals{Dir: "/a", JSON: true}).Over(Globals{Dir: "/b", DryRun: true}); o.Dir != "/b" || !o.JSON || !o.DryRun {
 		t.Errorf("over: %+v", o)
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+// pal host reports the host it runs with; its session is null, not left out, when there is none.
+func TestHostCommand(t *testing.T) {
+	i := slices.IndexFunc(Builtins(), func(c Command) bool { return c.Name == "host" })
+	if i < 0 {
+		t.Fatal("no host builtin")
+	}
+	cmd := Builtins()[i]
+	rs, err := Run(NewCtx(host.None{}, t.TempDir()), &cmd, Values{}, nopReporter{})
+	if err != nil || len(rs) == 0 {
+		t.Fatalf("run: %+v, %v", rs, err)
+	}
+	last := rs[len(rs)-1]
+	if b, _ := json.Marshal(last.Result); string(b) != `{"host":"none","session":null}` || last.Text != "none" || !last.Shows {
+		t.Errorf("result %s, text %q, shows %v", b, last.Text, last.Shows)
 	}
 }

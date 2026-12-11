@@ -140,3 +140,31 @@ func TestSessionOnlyWhereThereAreSessions(t *testing.T) {
 		t.Error("none: no error")
 	}
 }
+
+// Rex acts in --session, else $REX_SESSION; the herdr app and the plain terminal have no session.
+func TestSessionOf(t *testing.T) {
+	clearEnv(t)
+	session := func(name string, o host.Options) string {
+		h, err := host.Detect(name, o)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return host.SessionOf(h)
+	}
+	if got := session("rex", host.Options{}); got != "" {
+		t.Errorf("rex without a session: %q", got)
+	}
+	t.Setenv("REX_SESSION", "env")
+	if got := session("rex", host.Options{}); got != "env" {
+		t.Errorf("rex from $REX_SESSION: %q", got)
+	}
+	if got := session("rex", host.Options{Session: "s1"}); got != "s1" {
+		t.Errorf("rex with --session: %q", got)
+	}
+	if got := session("herdr-app", host.Options{}); got != "" {
+		t.Errorf("herdr-app: %q", got)
+	}
+	if got := host.SessionOf(host.None{}); got != "" {
+		t.Errorf("none: %q", got)
+	}
+}
