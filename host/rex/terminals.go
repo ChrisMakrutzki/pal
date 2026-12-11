@@ -55,34 +55,51 @@ func (t Terminals) RunInTab(label, dir, command string, closeOnExit bool) error 
 	if t.Session == "" {
 		return fmt.Errorf("no Rex session to run in (REX_SESSION or --session)")
 	}
-	win, block, err := t.window(label)
+	if !closeOnExit {
+		_, err := t.RunInTabID(label, dir, command)
+		return err
+	}
+	win, _, err := t.window(label)
 	if err != nil {
 		return err
 	}
-	if closeOnExit {
-		if win != "" {
-			// stopping the previous run closes its tab; one left open (failed run, stuck program) is closed here
-			for i := 0; i < 15 && win != ""; i++ {
-				time.Sleep(200 * time.Millisecond)
-				if win, _, err = t.window(label); err != nil {
-					return err
-				}
-			}
-			if win != "" {
-				if err := rexAPI(nil, t.Session, "session.close_window", map[string]any{"window_id": win}); err != nil {
-					return err
-				}
+	if win != "" {
+		// stopping the previous run closes its tab; one left open (failed run, stuck program) is closed here
+		for i := 0; i < 15 && win != ""; i++ {
+			time.Sleep(200 * time.Millisecond)
+			if win, _, err = t.window(label); err != nil {
+				return err
 			}
 		}
-		_, err := t.newWindow(label, dir, []string{kit.LoginShell(), "-lic", kit.KeepOpen(command)})
-		return err
+		if win != "" {
+			if err := rexAPI(nil, t.Session, "session.close_window", map[string]any{"window_id": win}); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = t.newWindow(label, dir, []string{kit.LoginShell(), "-lic", kit.KeepOpen(command)})
+	return err
+}
+
+// RunInTabID types command into the tab labelled label, a new one when there is none, and returns the block it went
+// to: its place id.
+func (t Terminals) RunInTabID(label, dir, command string) (string, error) {
+	if t.Session == "" {
+		return "", fmt.Errorf("no Rex session to run in (REX_SESSION or --session)")
+	}
+	_, block, err := t.window(label)
+	if err != nil {
+		return "", err
 	}
 	if block == "" {
 		if block, err = t.newWindow(label, dir, nil); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return rexWrite(t.Session, block, command+"\n")
+	if err := rexWrite(t.Session, block, command+"\n"); err != nil {
+		return "", err
+	}
+	return block, nil
 }
 
 // Relabel makes the window labelled label show shown.

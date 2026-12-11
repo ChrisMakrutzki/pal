@@ -90,3 +90,44 @@ func TestRunInTabStartsTheCommandAsTheWindowsProgram(t *testing.T) {
 		t.Errorf("ran %q", *calls)
 	}
 }
+
+func TestRunInTabIDTypesIntoANewWindowAndReturnsItsBlock(t *testing.T) {
+	calls, restore := kit.Fake(func(cmd []string, stdin string) (string, error) {
+		switch {
+		case slices.Contains(cmd, "session.view"):
+			return `{"windows":[{"window_id":"w1","label":"shell"}]}`, nil
+		case slices.Contains(cmd, "session.new_window"):
+			return `{"block_ids":["b9"]}`, nil
+		}
+		return "", nil
+	})
+	defer restore()
+	id, err := (Terminals{Session: "s1"}).RunInTabID("claude", "/w", "claude 'hi'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := *calls
+	if id != "b9" || len(c) != 3 || !strings.Contains(c[1], "session.new_window") ||
+		!strings.Contains(c[2], `"block_id":"b9"`) || !strings.Contains(c[2], `"data":"claude 'hi'\n"`) {
+		t.Errorf("id %q, ran %q", id, c)
+	}
+}
+
+func TestRunInTabIDTypesIntoTheWindowOfThatLabel(t *testing.T) {
+	calls, restore := kit.Fake(func(cmd []string, stdin string) (string, error) {
+		if slices.Contains(cmd, "session.view") {
+			return `{"windows":[{"window_id":"w1","label":"shell"},{"window_id":"w2","label":"claude","focused_block_id":"b3"}]}`, nil
+		}
+		return "", nil
+	})
+	defer restore()
+	id, err := (Terminals{Session: "s1"}).RunInTabID("claude", "/w", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := *calls
+	if id != "b3" || len(c) != 2 || strings.Contains(strings.Join(c, " "), "session.new_window") ||
+		!strings.Contains(c[1], `"block_id":"b3"`) || !strings.Contains(c[1], `"data":"claude\n"`) {
+		t.Errorf("id %q, ran %q", id, c)
+	}
+}
