@@ -81,3 +81,24 @@ func TestAgentStartSendsTheTaskOnceUp(t *testing.T) {
 		t.Errorf("no terminal: %v", err)
 	}
 }
+
+// idFake is an app whose RunInTabID says the terminal the command went to.
+type idFake struct{ appFake }
+
+func (f *idFake) Terminals() host.Terminals { return f }
+func (f *idFake) RunInTabID(label, dir, command string) (string, error) {
+	f.typed = append(f.typed, command)
+	return "t9", nil
+}
+
+func TestAgentStartSendsToTheTerminalItStartedIn(t *testing.T) {
+	defer func(p, s time.Duration) { host.StatusPoll, host.ReadySettle = p, s }(host.StatusPoll, host.ReadySettle)
+	host.StatusPoll, host.ReadySettle = time.Millisecond, time.Millisecond
+	f := &idFake{appFake{agent: agentFake{statuses: []string{"idle", "working"}, sent: map[string]string{}}}}
+	c := ctx(t)
+	c.Host = f
+	res, err := agentStart(c, &Step{vals: Values{Named: map[string]string{"agent": "codex", "task": "say hi", "label": "x"}}})
+	if r, _ := res.(TabResult); err != nil || f.agent.sent["t9"] != "say hi" || r.ID != "t9" || r.Status != "working" {
+		t.Errorf("sent %q, %+v %v", f.agent.sent, res, err)
+	}
+}
