@@ -85,6 +85,12 @@ type Detacher interface {
 	Detached() (pid int, log string)
 }
 
+// TabIDs is terminals that say which terminal a command run in a tab went to: its place id, what Places and Agents
+// take.
+type TabIDs interface {
+	RunInTabID(label, dir, command string) (id string, err error) // RunInTab with closeOnExit false
+}
+
 // WithMachines is an app that reaches the user's other machines.
 type WithMachines interface {
 	// RunOn runs argv on machine, its programs found on the PATH of the login shell there, and returns what argv

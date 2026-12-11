@@ -127,3 +127,51 @@ func TestRunInTabSelectsTheCallersTabAgain(t *testing.T) {
 		t.Errorf("ran %q", c)
 	}
 }
+
+func TestRunInTabIDReturnsTheNewTabsTerminal(t *testing.T) {
+	for name, tc := range map[string]struct{ answer, want string }{
+		"terminal":    {`{"result":{"tab":"tb9","terminal":"t9"}}`, "t9"},
+		"no terminal": {`{"result":{"tab":"tb9"}}`, ""},
+	} {
+		calls, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
+			switch {
+			case cmd[0] == "hc" && cmd[1] == "ls":
+				return `{"terminals":[]}`, nil
+			case cmd[0] == "herdr-app" && cmd[2] == "tab.new":
+				return tc.answer, nil
+			}
+			return "", nil
+		})
+		id, err := (Terminals{Self: "t1", Space: "sp1", Tab: "tb1"}).RunInTabID("claude", "/w", "claude")
+		restore()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		c := *calls
+		if id != tc.want || len(c) != 3 || !strings.HasPrefix(c[1], "herdr-app do tab.new ") ||
+			c[2] != `herdr-app do tab.select {"id":"tb1"}` {
+			t.Errorf("%s: id %q, ran %q", name, id, c)
+		}
+	}
+}
+
+func TestRunInTabIDSendsToTheTabsTerminal(t *testing.T) {
+	calls, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
+		switch {
+		case cmd[0] == "hc" && cmd[1] == "ls":
+			return `{"terminals":[{"address":"t5","state":"live","where":"sp / claude"}]}`, nil
+		case cmd[0] == "hc" && cmd[1] == "get":
+			return `{"address":"t5","state":"live","labels":{"herdr.space":"sp1","herdr.tab":"tb5"}}`, nil
+		}
+		return "", nil
+	})
+	defer restore()
+	id, err := (Terminals{Self: "t1", Space: "sp1", Tab: "tb1"}).RunInTabID("claude", "/w", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := *calls
+	if id != "t5" || len(c) != 3 || c[2] != "hc send t5 claude" {
+		t.Errorf("id %q, ran %q", id, c)
+	}
+}

@@ -505,15 +505,24 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 		command += " " + core.ShellQuote(s.Str("task"))
 	}
 	t := c.terminals()
-	if err := t.RunInTab(label, c.Worktree, command, false); err != nil {
+	id := ""
+	if ti, ok := t.(host.TabIDs); ok {
+		var err error
+		if id, err = ti.RunInTabID(label, c.Worktree, command); err != nil {
+			return nil, err
+		}
+	} else if err := t.RunInTab(label, c.Worktree, command, false); err != nil {
 		return nil, err
 	}
-	return tabResult(t, label), nil
+	r := tabResult(t, label)
+	r.ID = id
+	return r, nil
 }
 
 // TabResult is what tab.new and agent.start report.
 type TabResult struct {
 	Tab string `json:"tab,omitempty"`
+	ID  string `json:"id,omitempty"`  // agent.start: the terminal it went to, its place id
 	PID int    `json:"pid,omitempty"` // detached, without an app
 	Log string `json:"log,omitempty"`
 }
@@ -522,6 +531,8 @@ func (r TabResult) Text() string {
 	switch {
 	case r.Log != "":
 		return fmt.Sprintf("started in the background (pid %d), log: %s", r.PID, core.ShortPath(r.Log))
+	case r.Tab != "" && r.ID != "":
+		return fmt.Sprintf("running in tab %q (id %s)", r.Tab, r.ID)
 	case r.Tab != "":
 		return fmt.Sprintf("running in tab %q", r.Tab)
 	}

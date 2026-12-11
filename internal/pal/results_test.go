@@ -16,18 +16,20 @@ func TestResultText(t *testing.T) {
 		res        any
 		text, json string
 	}{
-		"agents":    {AgentList{{ID: "b1", Label: "web / claude", Agent: "claude", Status: "blocked", NeedsYou: true}}, "b1  web / claude  claude blocked  needs you", `[{"id":"b1"`},
-		"no agents": {AgentList{}, "no agents", `[]`},
-		"ports":     {PortList{}, "no dev servers running", `[]`},
-		"cleanup":   {CleanupList{{Branch: "feat", Verdict: "removable", Reason: "PR #1 merged"}}, "removable  feat  PR #1 merged", `[{"path":""`},
-		"branch":    {BranchResult{Branch: "feat", Onto: "origin/main", Result: "rebased"}, "feat rebased onto origin/main", `{"branch":"feat"`},
-		"logs":      {LogsResult{Name: "x"}, "(no output yet)", `{"name":"x","text":""}`},
-		"run":       {RunResult{Name: "Staging", Tab: "run: Staging", Ready: true, Port: 4200}, `started Staging in tab "run: Staging", ready, port 4200`, `{"name":"Staging"`},
-		"stopped":   {RunResult{Name: "Staging"}, "", `{"name":"Staging"}`},
-		"space":     {space.Result{Host: "rex", Path: "/p/x", Branch: "feat", SpaceID: "s", Created: true}, "created rex space for /p/x (feat)", `{"host":"rex"`},
-		"host":      {HostResult{Host: "rex", Session: ptr("s1")}, "rex (session s1)", `{"host":"rex","session":"s1"}`},
-		"no host":   {HostResult{Host: "none"}, "none", `{"host":"none","session":null}`},
-		"removed":   {space.Result{Path: "/p/x", Removed: true, SpaceID: "s"}, "removed /p/x and closed its space", `{"host":""`},
+		"agents":           {AgentList{{ID: "b1", Label: "web / claude", Agent: "claude", Status: "blocked", NeedsYou: true}}, "b1  web / claude  claude blocked  needs you", `[{"id":"b1"`},
+		"no agents":        {AgentList{}, "no agents", `[]`},
+		"ports":            {PortList{}, "no dev servers running", `[]`},
+		"cleanup":          {CleanupList{{Branch: "feat", Verdict: "removable", Reason: "PR #1 merged"}}, "removable  feat  PR #1 merged", `[{"path":""`},
+		"branch":           {BranchResult{Branch: "feat", Onto: "origin/main", Result: "rebased"}, "feat rebased onto origin/main", `{"branch":"feat"`},
+		"logs":             {LogsResult{Name: "x"}, "(no output yet)", `{"name":"x","text":""}`},
+		"run":              {RunResult{Name: "Staging", Tab: "run: Staging", Ready: true, Port: 4200}, `started Staging in tab "run: Staging", ready, port 4200`, `{"name":"Staging"`},
+		"stopped":          {RunResult{Name: "Staging"}, "", `{"name":"Staging"}`},
+		"space":            {space.Result{Host: "rex", Path: "/p/x", Branch: "feat", SpaceID: "s", Created: true}, "created rex space for /p/x (feat)", `{"host":"rex"`},
+		"host":             {HostResult{Host: "rex", Session: ptr("s1")}, "rex (session s1)", `{"host":"rex","session":"s1"}`},
+		"no host":          {HostResult{Host: "none"}, "none", `{"host":"none","session":null}`},
+		"removed":          {space.Result{Path: "/p/x", Removed: true, SpaceID: "s"}, "removed /p/x and closed its space", `{"host":""`},
+		"agent tab":        {TabResult{Tab: "claude", ID: "b9"}, `running in tab "claude" (id b9)`, `{"tab":"claude","id":"b9"}`},
+		"agent tab, no id": {TabResult{Tab: "claude"}, `running in tab "claude"`, `{"tab":"claude"}`},
 	} {
 		if got := textOf(tc.res); got != tc.text {
 			t.Errorf("%s: text %q, want %q", name, got, tc.text)

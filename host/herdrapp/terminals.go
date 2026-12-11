@@ -94,21 +94,35 @@ func (t Terminals) tab(space, label string) (hcTerminal, error) {
 // RunInTab makes the tab with herdr-app (it needs the window) and types into an existing one with hc. A new tab is
 // shown by the app, so the tab pal runs in is selected again afterwards.
 func (t Terminals) RunInTab(label, dir, command string, closeOnExit bool) error {
+	_, err := t.runInTab(label, dir, command, closeOnExit)
+	return err
+}
+
+// RunInTabID is RunInTab without closeOnExit, returning the terminal the command went to: its address, "" when
+// herdr-app does not say which terminal it made.
+func (t Terminals) RunInTabID(label, dir, command string) (string, error) {
+	return t.runInTab(label, dir, command, false)
+}
+
+func (t Terminals) runInTab(label, dir, command string, closeOnExit bool) (string, error) {
 	me, err := t.self()
 	if err != nil {
-		return err
+		return "", err
 	}
 	space := me.Labels["herdr.space"]
 	existing, err := t.tab(space, label)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if existing.Address != "" && !closeOnExit {
-		return kit.Call(nil, "", "hc", "send", existing.Address, command)
+		if err := kit.Call(nil, "", "hc", "send", existing.Address, command); err != nil {
+			return "", err
+		}
+		return existing.Address, nil
 	}
 	if existing.Address != "" { // a server's tab left open (failed run, stuck program): replace it
 		if _, err := appDo("tab.close", map[string]any{"id": existing.Labels["herdr.tab"], "confirmed": true}); err != nil {
-			return err
+			return "", err
 		}
 	}
 	// the command is the tab's program, so nothing is typed into a shell that may not be up yet; a plain command
@@ -120,13 +134,14 @@ func (t Terminals) RunInTab(label, dir, command string, closeOnExit bool) error 
 	case command != "":
 		args["argv"] = []string{kit.LoginShell(), "-lic", command + "; exec " + kit.ShellQuote(kit.LoginShell()) + " -li"}
 	}
-	if _, err := appDo("tab.new", args); err != nil {
-		return err
+	ids, err := appDo("tab.new", args)
+	if err != nil {
+		return "", err
 	}
 	if back := me.Labels["herdr.tab"]; back != "" {
 		_, _ = appDo("tab.select", map[string]any{"id": back})
 	}
-	return nil
+	return ids["terminal"], nil
 }
 
 // Relabel makes the tab labelled label in this space show shown. A tab just made may take a moment to show up.
