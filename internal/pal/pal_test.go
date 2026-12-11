@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,7 +139,7 @@ func TestBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"target": "pr:1", "agent": "claude", "task": "", "no_focus": "true"}
+	want := map[string]string{"target": "pr:1", "agent": "claude", "task": "", "no_focus": "true", "base": ""}
 	if !reflect.DeepEqual(v.Named, want) || !reflect.DeepEqual(v.Positional, []string{"pr:1"}) {
 		t.Errorf("Bind = %v %q", v.Named, v.Positional)
 	}
@@ -186,8 +187,21 @@ func TestEnum(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	if got := find(t, "space new").Usage(); got != "space new <target> [--agent <agent>] [--task <task>] [--no-focus]" {
+	if got := find(t, "space new").Usage(); got != "space new <target> [--agent <agent>] [--task <task>] [--no-focus] [--base <base>]" {
 		t.Errorf("Usage = %s", got)
+	}
+}
+
+func TestSpaceNewBase(t *testing.T) {
+	c := find(t, "space new")
+	i := slices.IndexFunc(c.Args, func(a Arg) bool { return a.Name == "base" })
+	if i < 0 || !c.Args[i].Flag || c.Args[i].Bool {
+		t.Fatalf("space new: no base flag in %v", c.Args)
+	}
+	x := ctx(t)
+	s := &Step{vals: Values{Named: map[string]string{"target": x.Dir, "dir": "true", "base": "origin/main"}}, Vars: map[string]string{}}
+	if _, err := spaceOpen(x, s); err == nil || !strings.Contains(err.Error(), "only for a new branch") {
+		t.Errorf("space.open --dir --base: %v", err)
 	}
 }
 

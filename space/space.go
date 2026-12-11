@@ -21,6 +21,8 @@ type Options struct {
 	Replace bool
 	// NoFocus creates the space in the background, and leaves an open one unfocused.
 	NoFocus bool
+	// Base is the ref a new branch starts from instead of the default branch (see core.Resolve); "" for the default.
+	Base string
 }
 
 // Result is what open and remove report, also as the JSON output of pal (for scripts and other tools).
@@ -32,7 +34,7 @@ type Result struct {
 	Main    string `json:"main"`
 	Created bool   `json:"created,omitempty"` // a new space was made, rather than an open one focused
 	Removed bool   `json:"removed,omitempty"`
-	Warning string `json:"warning,omitempty"` // the space is there, but showing it failed
+	Warning string `json:"warning,omitempty"` // the space is there, but something went not quite as asked: e.g. showing it failed
 }
 
 // Text is the result for a person.
@@ -63,10 +65,19 @@ func (r Result) Text() string {
 func (r *Result) shown(err error) error {
 	var ns *host.NotShownError
 	if errors.As(err, &ns) {
-		r.Warning = ns.Error()
+		r.warn(ns.Error())
 		return nil
 	}
 	return err
+}
+
+// warn adds w to the result's warning, keeping one already there.
+func (r *Result) warn(w string) {
+	if r.Warning != "" && w != "" {
+		r.Warning += "; " + w
+	} else if w != "" {
+		r.Warning = w
+	}
 }
 
 // Open makes the worktree for the target in dir's repository, then focuses its space or creates one.
@@ -75,11 +86,11 @@ func Open(h host.Host, dir string, t core.Target, o Options, step func(string)) 
 		step = func(string) {}
 	}
 	step("resolving " + t.Kind)
-	w, err := core.Resolve(dir, t, step)
+	w, warning, err := core.Resolve(dir, t, o.Base, step)
 	if err != nil {
 		return Result{}, err
 	}
-	r := Result{Host: h.Name(), Path: w.Path, Branch: w.Branch, Main: w.Main}
+	r := Result{Host: h.Name(), Path: w.Path, Branch: w.Branch, Main: w.Main, Warning: warning}
 	id, err := h.Find(w.Path)
 	if err != nil {
 		return r, err
