@@ -166,6 +166,22 @@ func (t Terminals) Relabel(label, shown string) error {
 	}
 }
 
+// TabTerminal is the address (its place id) of the terminal of the tab labelled label in this space, "" when there
+// is none. A tab just made may take a moment to show up.
+func (t Terminals) TabTerminal(label string) (string, error) {
+	me, err := t.self()
+	if err != nil {
+		return "", err
+	}
+	for i := 0; ; i++ {
+		x, err := t.tab(me.Labels["herdr.space"], label)
+		if err != nil || x.Address != "" || i == 10 {
+			return x.Address, err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // Roots maps each live terminal's program pid (its shell, or the program it was started with) to the terminal.
 func (t Terminals) Roots() (map[int]string, error) {
 	ts, err := hcLive()

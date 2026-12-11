@@ -91,6 +91,12 @@ type TabIDs interface {
 	RunInTabID(label, dir, command string) (id string, err error) // RunInTab with closeOnExit false
 }
 
+// TabTerminals is terminals that find the terminal of a tab: the place id (see Places) of the tab labelled label
+// (see run.IsTab) in the current space, "" when there is none. A tab just made may take a moment to show up.
+type TabTerminals interface {
+	TabTerminal(label string) (string, error)
+}
+
 // WithMachines is an app that reaches the user's other machines.
 type WithMachines interface {
 	// RunOn runs argv on machine, its programs found on the PATH of the login shell there, and returns what argv

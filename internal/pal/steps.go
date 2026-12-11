@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/ChrisMakrutzki/pal/claude"
 	"github.com/ChrisMakrutzki/pal/core"
@@ -95,7 +96,7 @@ func init() {
 		{Name: "agent.start", Run: agentStart,
 			Description: "start an agent in a new tab of the current space",
 			Args: []Arg{{Name: "agent", Complete: "agentcli", Command: true, Optional: true, Description: "the agent's command: claude, codex or pi, whichever are installed (default: the first of them)"},
-				{Name: "task", Flag: true, Description: "its first message"},
+				{Name: "task", Flag: true, Description: "its first message, typed in once the agent is up"},
 				{Name: "label", Flag: true, Description: "the tab's name (default: the command's)"}}},
 		{Name: "agent.send", Run: agentSend,
 			Description: "send a message to an agent (typed and submitted)",
@@ -501,10 +502,15 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 		quoted = append(quoted, core.ShellQuote(w))
 	}
 	command := strings.Join(quoted, " ")
-	if s.Str("task") != "" {
-		command += " " + core.ShellQuote(s.Str("task"))
-	}
 	t := c.terminals()
+	task := s.Str("task")
+	var a host.Agents
+	if task != "" {
+		var err error
+		if a, err = host.AgentsFor(c.Host); err != nil {
+			return nil, err
+		}
+	}
 	id := ""
 	if ti, ok := t.(host.TabIDs); ok {
 		var err error
@@ -516,8 +522,36 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 	}
 	r := tabResult(t, label)
 	r.ID = id
+	if task == "" {
+		return r, nil
+	}
+	// the task is typed in once the agent is up, never put on its command line, where an option taking several
+	// values (claude --add-dir) would swallow it; when starting it didn't say the terminal, the tab's is looked up
+	if id == "" {
+		tt, ok := t.(host.TabTerminals)
+		if !ok {
+			return nil, fmt.Errorf("agent start: this app can't find the terminal of a tab to send the task to")
+		}
+		var err error
+		if id, err = tt.TabTerminal(label); err == nil && id == "" {
+			err = fmt.Errorf("no terminal for tab %q", label)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("agent start: %w", err)
+		}
+	}
+	agent := filepath.Base(words[0])
+	c.progress("waiting for " + agent + " to accept input")
+	st, err := host.SubmitTask(a, agent, id, task, agentStartTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("agent start: %w", err)
+	}
+	r.ID, r.Status = id, st
 	return r, nil
 }
+
+// agentStartTimeout is how long agent start waits for an agent to accept its task: enough for a cold start.
+var agentStartTimeout = 60 * time.Second
 
 // TabResult is what tab.new and agent.start report.
 type TabResult struct {
@@ -525,6 +559,8 @@ type TabResult struct {
 	ID  string `json:"id,omitempty"`  // agent.start: the terminal it went to, its place id
 	PID int    `json:"pid,omitempty"` // detached, without an app
 	Log string `json:"log,omitempty"`
+	// agent.start with a task: the agent's status once it took the task
+	Status string `json:"status,omitempty"`
 }
 
 func (r TabResult) Text() string {
@@ -532,6 +568,9 @@ func (r TabResult) Text() string {
 	case r.Log != "":
 		return fmt.Sprintf("started in the background (pid %d), log: %s", r.PID, core.ShortPath(r.Log))
 	case r.Tab != "" && r.ID != "":
+		if r.Status != "" {
+			return fmt.Sprintf("running in tab %q, agent %s %s", r.Tab, r.ID, r.Status)
+		}
 		return fmt.Sprintf("running in tab %q (id %s)", r.Tab, r.ID)
 	case r.Tab != "":
 		return fmt.Sprintf("running in tab %q", r.Tab)

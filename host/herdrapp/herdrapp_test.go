@@ -175,3 +175,27 @@ func TestRunInTabIDSendsToTheTabsTerminal(t *testing.T) {
 		t.Errorf("id %q, ran %q", id, c)
 	}
 }
+
+func TestTabTerminal(t *testing.T) {
+	_, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
+		switch {
+		case cmd[0] == "hc" && cmd[1] == "ls":
+			return `{"terminals":[{"address":"t2","state":"live","where":"other / claude"},` +
+				`{"address":"t3","state":"ended","where":"mine / claude"},` +
+				`{"address":"t4","state":"live","where":"mine / claude"}]}`, nil
+		case cmd[0] == "hc" && cmd[1] == "get" && cmd[2] == "t2":
+			return `{"address":"t2","labels":{"herdr.space":"sp2"}}`, nil
+		case cmd[0] == "hc" && cmd[1] == "get" && cmd[2] == "t4":
+			return `{"address":"t4","labels":{"herdr.space":"sp1"}}`, nil
+		}
+		return "", nil
+	})
+	defer restore()
+	a := Terminals{Self: "t1", Space: "sp1", Tab: "tb1"}
+	if id, err := a.TabTerminal("claude"); err != nil || id != "t4" {
+		t.Errorf("claude: %q %v", id, err)
+	}
+	if id, err := a.TabTerminal("codex"); err != nil || id != "" {
+		t.Errorf("none: %q %v", id, err)
+	}
+}
