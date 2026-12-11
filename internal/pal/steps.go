@@ -514,7 +514,7 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 		quoted = append(quoted, core.ShellQuote(w))
 	}
 	command := strings.Join(quoted, " ")
-	t := c.terminals()
+	t := host.TerminalsAt(c.Host, c.Worktree, c.Interactive) // the worktree's space, else the one pal runs in
 	task := s.Str("task")
 	var a host.Agents
 	if task != "" {

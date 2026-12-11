@@ -17,6 +17,10 @@ type Terminals = run.Terminals
 // WithTerminals is an app with tabs to run things in.
 type WithTerminals interface{ Terminals() Terminals }
 
+// WithSpaceTerminals is an app whose run tabs can go into a space other than the one pal runs in: the space with the
+// id Find returns.
+type WithSpaceTerminals interface{ TerminalsIn(space string) Terminals }
+
 // WithPlaces is an app with terminals to jump to.
 type WithPlaces interface{ Places() Places }
 
@@ -53,6 +57,17 @@ func TerminalsFor(h Host, foreground bool) Terminals {
 		return w.Terminals()
 	}
 	return &NoneTerminals{Foreground: foreground}
+}
+
+// TerminalsAt is the run tabs of the space h shows dir in; TerminalsFor when h has no such space, can't run tabs in
+// another space, or can't say (Find fails).
+func TerminalsAt(h Host, dir string, foreground bool) Terminals {
+	if w, ok := h.(WithSpaceTerminals); ok {
+		if id, err := h.Find(dir); err == nil && id != "" {
+			return w.TerminalsIn(id)
+		}
+	}
+	return TerminalsFor(h, foreground)
 }
 
 // PlacesFor is h's places; the plain terminal has none.

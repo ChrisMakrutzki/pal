@@ -21,6 +21,12 @@ func TestSession(t *testing.T) {
 	if b, _ := host.BesideFor(New(host.Options{Session: "s1"})); b != (beside{"s1"}) {
 		t.Errorf("beside: %#v", b)
 	}
+	if r := New(host.Options{}).(*Host).TerminalsIn("s2"); r != (Terminals{Session: "s2"}) {
+		t.Errorf("worktree's space: %#v", r)
+	}
+	if r := New(host.Options{Session: "s1"}).(*Host).TerminalsIn("s2"); r != (Terminals{Session: "s1"}) {
+		t.Errorf("--session over the worktree's space: %#v", r)
+	}
 }
 
 func TestUnnamedWindow(t *testing.T) {

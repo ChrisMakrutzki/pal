@@ -37,6 +37,7 @@ func selfBlock() string {
 // renaming a session doesn't lose it; entries for sessions that are gone are dropped on the next read.
 type Host struct {
 	session  string          // the session whose tabs run configurations use
+	named    string          // the session --session names, "" without it
 	sessions map[string]bool // live session ids, loaded once
 }
 
@@ -46,7 +47,7 @@ func New(o host.Options) host.Host {
 	if s == "" {
 		s = os.Getenv("REX_SESSION")
 	}
-	return &Host{session: s}
+	return &Host{session: s, named: o.Session}
 }
 
 func (*Host) Name() string { return "rex" }
@@ -59,6 +60,14 @@ func (*Host) Places() host.Places         { return places{} }
 func (*Host) Agents() host.Agents         { return places{} }
 func (*Host) Programs() host.Programs     { return programs{} }
 func (r *Host) Beside() host.Besides      { return beside{r.session} }
+
+// TerminalsIn is the run tabs of the session space (Find's id), unless --session named one.
+func (r *Host) TerminalsIn(space string) host.Terminals {
+	if r.named != "" {
+		return Terminals{Session: r.named}
+	}
+	return Terminals{Session: space}
+}
 
 // registryPath keeps its first name's folder: the sessions of open spaces are recorded there.
 func registryPath() string { return core.StatePath("wtspace", "rex") }

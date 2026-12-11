@@ -128,6 +128,44 @@ func TestRunInTabSelectsTheCallersTabAgain(t *testing.T) {
 	}
 }
 
+// In another space a new tab goes there, and the caller's tab is selected again; a tab with the label in the
+// caller's space is not the one.
+func TestRunInTabInAnotherSpace(t *testing.T) {
+	for name, ls := range map[string]string{
+		"no terminals":         `{"terminals":[]}`,
+		"same label elsewhere": `{"terminals":[{"address":"t5","state":"live","where":"one / claude"}]}`,
+	} {
+		calls, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
+			switch {
+			case cmd[0] == "hc" && cmd[1] == "ls":
+				return ls, nil
+			case cmd[0] == "hc" && cmd[1] == "get":
+				return `{"address":"t5","labels":{"herdr.space":"sp1","herdr.tab":"tb5"}}`, nil
+			}
+			return "", nil
+		})
+		err := (Terminals{Self: "t1", Space: "sp1", Tab: "tb1", Target: "sp2"}).RunInTab("claude", "/w", "claude", false)
+		restore()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var news, selects []string
+		for _, c := range *calls {
+			switch {
+			case strings.HasPrefix(c, "herdr-app do tab.new "):
+				news = append(news, c)
+			case strings.HasPrefix(c, "herdr-app do tab.select "), strings.HasPrefix(c, "hc send"):
+				selects = append(selects, c)
+			}
+		}
+		if len(news) != 1 || !strings.Contains(news[0], `"space":"sp2"`) ||
+			len(selects) != 1 || selects[0] != `herdr-app do tab.select {"id":"tb1"}` ||
+			(*calls)[len(*calls)-1] != selects[0] {
+			t.Errorf("%s: ran %q", name, *calls)
+		}
+	}
+}
+
 func TestRunInTabIDReturnsTheNewTabsTerminal(t *testing.T) {
 	for name, tc := range map[string]struct{ answer, want string }{
 		"terminal":    {`{"result":{"tab":"tb9","terminal":"t9"}}`, "t9"},
@@ -197,5 +235,9 @@ func TestTabTerminal(t *testing.T) {
 	}
 	if id, err := a.TabTerminal("codex"); err != nil || id != "" {
 		t.Errorf("none: %q %v", id, err)
+	}
+	a.Target = "sp2" // agent start in the worktree's space: its tab, not the caller's
+	if id, err := a.TabTerminal("claude"); err != nil || id != "t2" {
+		t.Errorf("target: %q %v", id, err)
 	}
 }

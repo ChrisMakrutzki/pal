@@ -29,6 +29,14 @@ func (Host) Name() string { return "herdr-app" }
 func (Host) Terminals() host.Terminals {
 	return Terminals{Self: os.Getenv("HC_TERMINAL_ID"), Space: os.Getenv("PAL_HERDR_SPACE"), Tab: os.Getenv("PAL_HERDR_TAB")}
 }
+
+// TerminalsIn are the run tabs of space, made from the terminal pal runs in, whose tab is selected again.
+func (h Host) TerminalsIn(space string) host.Terminals {
+	t := h.Terminals().(Terminals)
+	t.Target = space
+	return t
+}
+
 func (h Host) Beside() host.Besides {
 	return beside{t: h.Terminals().(Terminals), pane: os.Getenv("PAL_HERDR_PANE")}
 }
