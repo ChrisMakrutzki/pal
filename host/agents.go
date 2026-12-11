@@ -63,16 +63,11 @@ var (
 func SubmitTask(a Agents, agent, id, task string, ready time.Duration) (string, error) {
 	deadline := time.Now().Add(ready)
 	var last error
+	noStatus := false
 	for {
 		st, err := a.Status(id)
-		if errors.Is(err, ErrNoStatus) {
-			if err := a.Send(id, task); err != nil {
-				return "", err
-			}
-			return "unknown", nil
-		}
-		if err == nil && st != "" && st != "working" {
-			break
+		if noStatus = errors.Is(err, ErrNoStatus); noStatus || err == nil && st != "" && st != "working" {
+			break // running, though the app can't say what it does, or ready
 		}
 		last = err
 		if time.Now().After(deadline) {
@@ -88,6 +83,9 @@ func SubmitTask(a Agents, agent, id, task string, ready time.Duration) (string, 
 	time.Sleep(ReadySettle) // a TUI may report ready a moment before its input box takes keys
 	if err := a.Send(id, task); err != nil {
 		return "", err
+	}
+	if noStatus {
+		return "unknown", nil // nothing to confirm
 	}
 	state := ""
 	for start := time.Now(); ; time.Sleep(StatusPoll) {

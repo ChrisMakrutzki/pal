@@ -78,11 +78,15 @@ func TestSubmitTask(t *testing.T) {
 		t.Errorf("not taken: %v, sent %q", err, f.sent)
 	}
 
-	// an agent whose status the app can't tell: sent once, unknown
+	// an agent whose status the app can't tell: sent once, after the settle, unknown
+	ReadySettle = 50 * time.Millisecond
 	f = &fakeAgent{statuses: []string{""}, errs: []error{fmt.Errorf("codex runs in b1: %w", ErrNoStatus)}}
-	if st, err := SubmitTask(f, "codex", "b1", "do it", time.Second); err != nil || st != "unknown" || len(f.sent) != 1 {
-		t.Errorf("no status: %q %v, sent %q", st, err, f.sent)
+	start := time.Now()
+	if st, err := SubmitTask(f, "codex", "b1", "do it", time.Second); err != nil || st != "unknown" || len(f.sent) != 1 ||
+		time.Since(start) < ReadySettle {
+		t.Errorf("no status: %q %v, sent %q after %s", st, err, f.sent, time.Since(start))
 	}
+	ReadySettle = time.Millisecond
 
 	// busy before anything was sent (a hook) is not ready
 	f = &fakeAgent{statuses: []string{"working", "working", "idle", "working"}}
