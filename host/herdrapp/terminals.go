@@ -17,7 +17,10 @@ import (
 //
 // A terminal of no space (the pal popup mod's: a hidden worker) is told the space and tab it was opened over
 // instead, in Space and Tab ($PAL_HERDR_SPACE, $PAL_HERDR_TAB).
-type Terminals struct{ Self, Space, Tab string }
+//
+// Target, when set, is the space run tabs go into instead of the caller's; the caller's tab is still the one selected
+// again after a new tab.
+type Terminals struct{ Self, Space, Tab, Target string }
 
 type hcTerminal struct {
 	Address string            `json:"address"`
@@ -73,6 +76,22 @@ func (t Terminals) self() (hcTerminal, error) {
 	return me, err
 }
 
+// where is the terminal pal runs for and the space its run tabs go into: Target, else the caller's. With a Target, a
+// caller that can't be found only means no tab to select again.
+func (t Terminals) where() (me hcTerminal, space string, err error) {
+	me, err = t.self()
+	if t.Target != "" {
+		if err != nil {
+			me = hcTerminal{}
+		}
+		return me, t.Target, nil
+	}
+	if err != nil {
+		return hcTerminal{}, "", err
+	}
+	return me, me.Labels["herdr.space"], nil
+}
+
 // tab finds the live terminal of the tab labelled label (see run.IsTab) in space; the window calls it
 // "space / tab".
 func (t Terminals) tab(space, label string) (hcTerminal, error) {
@@ -105,11 +124,10 @@ func (t Terminals) RunInTabID(label, dir, command string) (string, error) {
 }
 
 func (t Terminals) runInTab(label, dir, command string, closeOnExit bool) (string, error) {
-	me, err := t.self()
+	me, space, err := t.where()
 	if err != nil {
 		return "", err
 	}
-	space := me.Labels["herdr.space"]
 	existing, err := t.tab(space, label)
 	if err != nil {
 		return "", err
@@ -144,14 +162,14 @@ func (t Terminals) runInTab(label, dir, command string, closeOnExit bool) (strin
 	return ids["terminal"], nil
 }
 
-// Relabel makes the tab labelled label in this space show shown. A tab just made may take a moment to show up.
+// Relabel makes the tab labelled label in the target space show shown. A tab just made may take a moment to show up.
 func (t Terminals) Relabel(label, shown string) error {
-	me, err := t.self()
+	_, space, err := t.where()
 	if err != nil {
 		return err
 	}
 	for i := 0; ; i++ {
-		x, err := t.tab(me.Labels["herdr.space"], label)
+		x, err := t.tab(space, label)
 		if err != nil {
 			return err
 		}
@@ -166,15 +184,15 @@ func (t Terminals) Relabel(label, shown string) error {
 	}
 }
 
-// TabTerminal is the address (its place id) of the terminal of the tab labelled label in this space, "" when there
-// is none. A tab just made may take a moment to show up.
+// TabTerminal is the address (its place id) of the terminal of the tab labelled label in the target space, "" when
+// there is none. A tab just made may take a moment to show up.
 func (t Terminals) TabTerminal(label string) (string, error) {
-	me, err := t.self()
+	_, space, err := t.where()
 	if err != nil {
 		return "", err
 	}
 	for i := 0; ; i++ {
-		x, err := t.tab(me.Labels["herdr.space"], label)
+		x, err := t.tab(space, label)
 		if err != nil || x.Address != "" || i == 10 {
 			return x.Address, err
 		}
@@ -203,11 +221,11 @@ func (t Terminals) Interrupt(terminal string) error {
 
 // Read is the text of the tab labelled label: screen and history, its last lines at most.
 func (t Terminals) Read(label, dir string, lines int) (string, error) {
-	me, err := t.self()
+	_, space, err := t.where()
 	if err != nil {
 		return "", err
 	}
-	x, err := t.tab(me.Labels["herdr.space"], label)
+	x, err := t.tab(space, label)
 	if err != nil || x.Address == "" {
 		return "", kit.NoTab(label, err)
 	}
