@@ -1,6 +1,7 @@
 package host
 
 import (
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,39 @@ import (
 // KnownAgents are the agent CLIs pal can start in a tab, the first one installed being the default. Each takes its
 // first message as an argument (claude "task", codex "task", pi "task").
 var KnownAgents = []string{"claude", "codex", "pi"}
+
+// agentOptions is how each of KnownAgents spells pal's agent options: --model and --allow-dir. "" means it has none.
+var agentOptions = map[string]struct{ model, allowDir string }{
+	"claude": {"--model", "--add-dir"},
+	"codex":  {"--model", "--add-dir"},
+	"pi":     {"--model", ""},
+}
+
+// AgentFlags are the words that give agent (a KnownAgents name) the model and the directories dirs, in its own
+// spelling: claude --model M --add-dir D. It refuses an option the agent has no equivalent for.
+func AgentFlags(agent, model string, dirs []string) ([]string, error) {
+	if model == "" && len(dirs) == 0 {
+		return nil, nil
+	}
+	o, ok := agentOptions[agent]
+	if !ok {
+		return nil, fmt.Errorf("pal knows no options for %s: --model and --allow-dir work with %s", agent, strings.Join(KnownAgents, ", "))
+	}
+	var out []string
+	if model != "" {
+		if o.model == "" {
+			return nil, fmt.Errorf("%s has no option for --model", agent)
+		}
+		out = append(out, o.model, model)
+	}
+	for _, d := range dirs {
+		if o.allowDir == "" {
+			return nil, fmt.Errorf("%s has no option for --allow-dir", agent)
+		}
+		out = append(out, o.allowDir, d)
+	}
+	return out, nil
+}
 
 // lookPath finds a program on PATH; tests replace it.
 var lookPath = exec.LookPath

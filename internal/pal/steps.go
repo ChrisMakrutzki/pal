@@ -24,11 +24,15 @@ var primitives = map[string]Primitive{}
 var (
 	worktreeArg = Arg{Name: "worktree", Description: "branch or path of a worktree (default: this one)",
 		Complete: "worktree", Optional: true, Default: "$WORKTREE"}
-	configArg  = Arg{Name: "config", Complete: "run", Description: "the run configuration's name"}
-	agentArg   = Arg{Name: "agent", Complete: "agent", Description: "the agent (an id from pal agent list)"}
+	configArg = Arg{Name: "config", Complete: "run", Description: "the run configuration's name"}
+	agentArg  = Arg{Name: "agent", Complete: "agent", Description: "the agent (an id from pal agent list)"}
+	modelArg  = Arg{Name: "model", Flag: true, Description: "the agent's model, e.g. sonnet, passed in the agent's own spelling"}
+	allowDir  = Arg{Name: "allow_dir", Flag: true, Repeat: true, Complete: "dir",
+		Description: "a folder outside the worktree the agent may use (repeatable), passed in the agent's own spelling"}
 	agentFlags = []Arg{
 		{Name: "agent", Flag: true, Complete: "agentcli", Command: true, Description: "start this agent in the first tab: claude, codex or pi, whichever are installed"},
 		{Name: "task", Flag: true, Description: "the agent's first message (without --agent: the first installed of claude, codex and pi)"},
+		modelArg, allowDir,
 		{Name: "no_focus", Flag: true, Bool: true, Description: "make the space in the background"},
 	}
 )
@@ -102,6 +106,7 @@ func init() {
 			Description: "start an agent in a new tab of the current space",
 			Args: []Arg{{Name: "agent", Complete: "agentcli", Command: true, Optional: true, Description: "the agent's command: claude, codex or pi, whichever are installed (default: the first of them)"},
 				{Name: "task", Flag: true, Description: "its first message, typed in once the agent is up"},
+				modelArg, allowDir,
 				{Name: "label", Flag: true, Description: "the tab's name (default: the command's)"}}},
 		{Name: "agent.send", Run: agentSend,
 			Description: "send a message to an agent (typed and submitted)",
@@ -166,14 +171,12 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 	if so.Base != "" && t.Kind == "path" {
 		return nil, fmt.Errorf("--base: only for a new branch")
 	}
-	if a := s.Str("agent"); a != "" {
-		so.Agent = strings.Fields(a)
-	} else if so.Task != "" {
-		a, err := defaultAgent()
-		if err != nil {
+	if a := s.Str("agent"); a != "" || so.Task != "" {
+		if so.Agent, err = c.agentCommand(a, s); err != nil {
 			return nil, err
 		}
-		so.Agent = []string{a}
+	} else if s.Str("model") != "" || len(s.List("allow_dir")) > 0 {
+		return nil, errors.New("--model and --allow-dir need --agent or --task: no agent would start")
 	}
 	app := host.IsApp(c.Host)
 	warn := ""
@@ -195,6 +198,32 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 		c.CD = r.Path
 	}
 	return r, nil
+}
+
+// agentCommand is the words of the agent's command line: agent (a command such as "claude --verbose"; "" for the
+// default agent), then the step's --model and --allow-dir (resolved like a --dir target) in that agent's spelling.
+func (c *Ctx) agentCommand(agent string, s *Step) ([]string, error) {
+	words := strings.Fields(agent)
+	if len(words) == 0 {
+		a, err := defaultAgent()
+		if err != nil {
+			return nil, err
+		}
+		words = []string{a}
+	}
+	var dirs []string
+	for _, d := range s.List("allow_dir") {
+		t, err := c.dirTarget(d)
+		if err != nil {
+			return nil, err
+		}
+		dirs = append(dirs, t.Key)
+	}
+	flags, err := host.AgentFlags(filepath.Base(words[0]), s.Str("model"), dirs)
+	if err != nil {
+		return nil, err
+	}
+	return append(words, flags...), nil
 }
 
 // dirTarget is the directory p names (~/…, absolute, or relative to where pal started) as a target.
@@ -497,13 +526,9 @@ func defaultAgent() (string, error) {
 }
 
 func agentStart(c *Ctx, s *Step) (any, error) {
-	words := strings.Fields(s.Str("agent"))
-	if len(words) == 0 {
-		a, err := defaultAgent()
-		if err != nil {
-			return nil, err
-		}
-		words = []string{a}
+	words, err := c.agentCommand(s.Str("agent"), s)
+	if err != nil {
+		return nil, err
 	}
 	label := s.Str("label")
 	if label == "" {
@@ -518,14 +543,12 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 	task := s.Str("task")
 	var a host.Agents
 	if task != "" {
-		var err error
 		if a, err = host.AgentsFor(c.Host); err != nil {
 			return nil, err
 		}
 	}
 	id := ""
 	if ti, ok := t.(host.TabIDs); ok {
-		var err error
 		if id, err = ti.RunInTabID(label, c.Worktree, command); err != nil {
 			return nil, err
 		}

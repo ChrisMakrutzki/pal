@@ -139,7 +139,7 @@ func TestBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"target": "pr:1", "agent": "claude", "task": "", "no_focus": "true", "base": ""}
+	want := map[string]string{"target": "pr:1", "agent": "claude", "task": "", "model": "", "allow_dir": "", "no_focus": "true", "base": ""}
 	if !reflect.DeepEqual(v.Named, want) || !reflect.DeepEqual(v.Positional, []string{"pr:1"}) {
 		t.Errorf("Bind = %v %q", v.Named, v.Positional)
 	}
@@ -187,8 +187,98 @@ func TestEnum(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	if got := find(t, "space new").Usage(); got != "space new <target> [--agent <agent>] [--task <task>] [--no-focus] [--base <base>]" {
+	if got := find(t, "space new").Usage(); got != "space new <target> [--agent <agent>] [--task <task>] [--model <model>] [--allow-dir <allow-dir>…] [--no-focus] [--base <base>]" {
 		t.Errorf("Usage = %s", got)
+	}
+	if got := find(t, "agent start").Usage(); got != "agent start [<agent>] [--task <task>] [--model <model>] [--allow-dir <allow-dir>…] [--label <label>]" {
+		t.Errorf("Usage = %s", got)
+	}
+}
+
+// A repeatable flag keeps every value, in order, through the command's step.
+func TestRepeatBind(t *testing.T) {
+	cmd := find(t, "space new")
+	v, err := cmd.Bind([]string{"pr:1", "--allow-dir", "/a", "--allow-dir=/b", "--model", "x", "--model", "y"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Named["allow_dir"] != "/a\n/b" || v.Named["model"] != "y" {
+		t.Errorf("Bind = %q", v.Named)
+	}
+	_, s, _, err := prepare(cmd.Steps[0], v.Named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.List("allow_dir"); !reflect.DeepEqual(got, []string{"/a", "/b"}) {
+		t.Errorf("List(allow_dir) = %q", got)
+	}
+	if got := s.List("task"); got != nil {
+		t.Errorf("List of an empty value = %q", got)
+	}
+}
+
+// agentCommand is --agent (or the default agent) with --model and --allow-dir in the agent's spelling.
+func TestAgentCommand(t *testing.T) {
+	fakeAgents(t, "claude", "codex", "pi")
+	c := ctx(t)
+	tmp := t.TempDir()
+	os.Mkdir(filepath.Join(c.Dir, "sub"), 0o755)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	os.Mkdir(filepath.Join(home, "notes"), 0o755)
+	cmd := func(step string) ([]string, error) {
+		t.Helper()
+		_, s, _, err := prepare(step, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.agentCommand(s.Str("agent"), s)
+	}
+	for _, tc := range []struct {
+		step string
+		want []string
+	}{
+		{"agent.start claude --model sonnet --allow-dir " + tmp, []string{"claude", "--model", "sonnet", "--add-dir", tmp}},
+		{"agent.start codex --allow-dir sub", []string{"codex", "--add-dir", filepath.Join(c.Dir, "sub")}},
+		{"agent.start claude --allow-dir ~/notes", []string{"claude", "--add-dir", filepath.Join(home, "notes")}},
+		{"agent.start --model m", []string{"claude", "--model", "m"}},
+		{"agent.start 'claude --verbose' --model opus", []string{"claude", "--verbose", "--model", "opus"}},
+		{"agent.start pi --model x", []string{"pi", "--model", "x"}},
+		{"agent.start claude", []string{"claude"}},
+	} {
+		if got, err := cmd(tc.step); err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %q, %v; want %q", tc.step, got, err, tc.want)
+		}
+	}
+	if _, err := cmd("agent.start claude --allow-dir nope"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Errorf("missing directory: %v", err)
+	}
+	if _, err := cmd("agent.start pi --allow-dir " + tmp); err == nil || !strings.Contains(err.Error(), "pi has no option for --allow-dir") {
+		t.Errorf("pi --allow-dir: %v", err)
+	}
+	fakeAgents(t, "codex")
+	if got, err := cmd("agent.start --allow-dir " + tmp); err != nil || !reflect.DeepEqual(got, []string{"codex", "--add-dir", tmp}) {
+		t.Errorf("default codex: %q, %v", got, err)
+	}
+}
+
+// space.open refuses --model or --allow-dir that no agent would get, before making anything.
+func TestSpaceOpenAgentOptionsNeedAgent(t *testing.T) {
+	fakeAgents(t, "pi")
+	c := ctx(t)
+	for step, want := range map[string]string{
+		"space.open new:x --model x":                "--model and --allow-dir need --agent or --task",
+		"space.open new:x --allow-dir /":            "--model and --allow-dir need --agent or --task",
+		"space.open new:x --agent pi --allow-dir /": "pi has no option for --allow-dir",
+	} {
+		_, s, _, err := prepare(step, map[string]string{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// c is no repository, so an error other than want would come from making the worktree
+		if _, err := spaceOpen(c, s); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v; want %q", step, err, want)
+		}
 	}
 }
 

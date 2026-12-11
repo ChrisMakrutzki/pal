@@ -254,6 +254,8 @@ func check(c Command) error {
 			return fmt.Errorf("argument %q: rest is for the last positional argument", a.Name)
 		case a.Bool && !a.Flag:
 			return fmt.Errorf("argument %q: bool needs flag = true", a.Name)
+		case a.Repeat && (!a.Flag || a.Bool):
+			return fmt.Errorf("argument %q: repeat is for a flag that takes a value", a.Name)
 		case !a.Flag && optional && !a.Optional && a.Default == "":
 			return fmt.Errorf("argument %q: a required argument after an optional one", a.Name)
 		}

@@ -369,7 +369,7 @@ func (m *model) update() tea.Cmd {
 		m.query = st.partial
 		for _, a := range st.cmd.Args {
 			f := a.FlagName()
-			if !a.Flag || set[f] || !strings.HasPrefix(f, st.partial) {
+			if !a.Flag || set[f] && !a.Repeat || !strings.HasPrefix(f, st.partial) {
 				continue
 			}
 			ins := f + " "

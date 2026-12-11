@@ -6,7 +6,7 @@ description: "Use `pal` for worktree spaces and project commands in whatever ter
 
 # pal
 
-`pal` detects the app it runs in (a Rex session, a herdr app space) and acts there; outside an app it falls back to this terminal. It makes worktrees with worktrunk, opens or focuses their spaces, and runs the project's and the user's commands. It starts `claude`, `codex` or `pi`, only those installed: `pal complete space new --agent --json` lists them, and a `--task` without `--agent` goes to the first.
+`pal` detects the app it runs in (a Rex session, a herdr app space) and acts there; outside an app it falls back to this terminal. It makes worktrees with worktrunk, opens or focuses their spaces, and runs the project's and the user's commands. It starts `claude`, `codex` or `pi`, only those installed: `pal complete space new --agent --json` lists them, and a `--task` without `--agent` goes to the first. `--model <name>` and `--allow-dir <dir>` (repeatable: a folder outside the worktree) become that agent's own flags; pal refuses one the agent lacks (pi has no `--allow-dir`).
 
 Branches:
 

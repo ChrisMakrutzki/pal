@@ -121,6 +121,17 @@ type Step struct {
 // Str is the step's argument name, "" when it has none.
 func (s *Step) Str(name string) string { return s.vals.Named[name] }
 
+// List is the values of a repeatable argument (Arg.Repeat), in the order given; nil when it has none.
+func (s *Step) List(name string) []string {
+	var out []string
+	for _, v := range strings.Split(s.Str(name), "\n") {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // Bool reports whether the switch name is on.
 func (s *Step) Bool(name string) bool { return s.vals.Named[name] == "true" }
 
