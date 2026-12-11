@@ -38,6 +38,7 @@ func Builtins() []Command {
 			Description: "fetch, then rebase a worktree's branch onto origin's default branch (that one itself: fast-forward); conflicts change nothing"}),
 		of("status", Command{Requires: repo,
 			Description: "where this worktree stands: changes, commits, its PR's checks and review, and its running dev servers"}),
+		of("host", Command{}),
 
 		// run configurations and ports
 		of("run.start", Command{Requires: runs, Description: "start one of the project's run configurations (dev servers and the like)"}),

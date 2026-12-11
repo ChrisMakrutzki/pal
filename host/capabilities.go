@@ -26,6 +26,9 @@ type WithAgents interface{ Agents() Agents }
 // WithPrograms is an app that says what runs in its terminals.
 type WithPrograms interface{ Programs() Programs }
 
+// WithSession is an app that acts in one of its sessions.
+type WithSession interface{ Session() string }
+
 // WithBeside is an app that shows a program beside this terminal some other way than in a tab of the space.
 type WithBeside interface{ Beside() Besides }
 
@@ -33,6 +36,14 @@ type WithBeside interface{ Beside() Besides }
 func IsApp(h Host) bool {
 	_, none := h.(None)
 	return !none
+}
+
+// SessionOf is the session h acts in; "" for an app without sessions and the plain terminal.
+func SessionOf(h Host) string {
+	if w, ok := h.(WithSession); ok {
+		return w.Session()
+	}
+	return ""
 }
 
 // TerminalsFor is the run tabs of the app h (in its current space), or with no app this terminal (foreground) or

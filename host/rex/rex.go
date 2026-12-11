@@ -51,6 +51,9 @@ func New(o host.Options) host.Host {
 
 func (*Host) Name() string { return "rex" }
 
+// Session is the session pal acts in: --session, else $REX_SESSION; "" when neither is set.
+func (r *Host) Session() string { return r.session }
+
 func (r *Host) Terminals() host.Terminals { return Terminals{Session: r.session} }
 func (*Host) Places() host.Places         { return places{} }
 func (*Host) Agents() host.Agents         { return places{} }
