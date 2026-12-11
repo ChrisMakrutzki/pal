@@ -116,3 +116,57 @@ func TestSubmitTask(t *testing.T) {
 		t.Errorf("busy first: %q %v, sent after %v", st, err, f.sentAt)
 	}
 }
+
+// idAgents reports, per id, the statuses in turn, then the last one forever; an id in errs fails.
+type idAgents struct {
+	statuses map[string][]string
+	errs     map[string]error
+	n        map[string]int
+}
+
+func (f *idAgents) Send(id, text string) error                { return nil }
+func (f *idAgents) Read(id string, lines int) (string, error) { return "", nil }
+func (f *idAgents) Status(id string) (string, error) {
+	if err := f.errs[id]; err != nil {
+		return "", err
+	}
+	if f.n == nil {
+		f.n = map[string]int{}
+	}
+	s := f.statuses[id]
+	i := min(f.n[id], len(s)-1)
+	f.n[id]++
+	return s[i], nil
+}
+
+func TestWaitAgents(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		statuses map[string][]string
+		errs     map[string]error
+		timeout  time.Duration
+		id, st   string
+		err      string
+	}{
+		{name: "one idle at once", statuses: map[string][]string{"a": {"working"}, "b": {"idle"}}, id: "b", st: "idle"},
+		{name: "b finishes", statuses: map[string][]string{"a": {"working"}, "b": {"working", "done"}}, id: "b", st: "done"},
+		{name: "same round: first in order", statuses: map[string][]string{"a": {"working", "blocked"}, "b": {"working", "done"}}, id: "a", st: "blocked"},
+		{name: "timeout", statuses: map[string][]string{"a": {"working"}, "b": {"working"}}, timeout: time.Second, err: "none of a, b stopped working"},
+		{name: "status error", statuses: map[string][]string{"a": {"working"}}, errs: map[string]error{"b": errors.New("no such terminal")}, err: "b: no such terminal"},
+	} {
+		timeout := tc.timeout
+		if timeout == 0 {
+			timeout = time.Minute
+		}
+		id, st, err := WaitAgents(&idAgents{statuses: tc.statuses, errs: tc.errs}, []string{"a", "b"}, timeout)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%s: err %v, want %q", tc.name, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || id != tc.id || st != tc.st {
+			t.Errorf("%s: %q %q %v, want %q %q", tc.name, id, st, err, tc.id, tc.st)
+		}
+	}
+}

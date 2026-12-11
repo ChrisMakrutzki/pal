@@ -27,6 +27,7 @@ var (
 		Complete: "worktree", Optional: true, Default: "$WORKTREE"}
 	configArg = Arg{Name: "config", Complete: "run", Description: "the run configuration's name"}
 	agentArg  = Arg{Name: "agent", Complete: "agent", Description: "the agent (an id from pal agent list)"}
+	agentsArg = Arg{Name: "agent", Complete: "agent", Rest: true, Description: "one or more agents (ids from pal agent list)"}
 	modelArg  = Arg{Name: "model", Flag: true, Description: "the agent's model, e.g. sonnet, passed in the agent's own spelling"}
 	allowDir  = Arg{Name: "allow_dir", Flag: true, Repeat: true, Complete: "dir",
 		Description: "a folder outside the worktree the agent may use (repeatable), passed in the agent's own spelling"}
@@ -105,7 +106,9 @@ func init() {
 
 		{Name: "go", Run: goTo, Args: []Arg{{Name: "place", Complete: "place", Description: "a terminal of this app"}},
 			Description: "show a terminal: agents that need you first, then recent ones"},
-		{Name: "agent.list", Shows: true, Reads: true, Run: agentList, Description: "the app's agents and what they are doing, those that need you first"},
+		{Name: "agent.list", Shows: true, Reads: true, Run: agentList, Description: "the app's agents and what they are doing, those that need you first",
+			Args: []Arg{{Name: "dir", Flag: true, Complete: "dir", Description: "only agents in this directory or below it"},
+				{Name: "label", Flag: true, Description: "only agents whose label contains this text (any case)"}}},
 		{Name: "agent.start", Run: agentStart,
 			Description: "start an agent in a new tab of the current space",
 			Args: []Arg{{Name: "agent", Complete: "agentcli", Command: true, Optional: true, Description: "the agent's command: claude, codex or pi, whichever are installed (default: the first of them)"},
@@ -121,9 +124,9 @@ func init() {
 			Description: "an agent's screen and history",
 			Args:        []Arg{agentArg, {Name: "lines", Flag: true, Default: "100", Description: "how many of the last lines (0: all)"}}},
 		{Name: "agent.wait", Run: agentWait,
-			Args: []Arg{agentArg, timeoutArg("600", "to wait"),
-				{Name: "after_start", Flag: true, Bool: true, Description: "wait for the turn that is starting: until the agent has worked and stopped"}},
-			Description: "wait until an agent stops working, or needs you (a prompt)"},
+			Args: []Arg{agentsArg, timeoutArg("600", "to wait"),
+				{Name: "after_start", Flag: true, Bool: true, Description: "wait for the turn that is starting: until the agent has worked and stopped (one agent only)"}},
+			Description: "wait until an agent stops working, or needs you (a prompt); given several, until the first of them does"},
 
 		{Name: "open.app", Run: openApp, Description: "open a worktree in a macOS app",
 			Args: []Arg{{Name: "app", Description: "the app's name, e.g. Finder"}, worktreeArg}},
