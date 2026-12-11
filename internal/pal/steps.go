@@ -1,6 +1,7 @@
 package pal
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -57,8 +58,11 @@ func init() {
 		{Name: "space.close", Run: spaceClose, Args: []Arg{worktreeArg},
 			Description: "close the worktree's space, keeping the worktree"},
 		{Name: "space.remove", Run: spaceRemove,
-			Description: "remove the worktree (wt remove) with its merged branch, and close its space",
-			Args:        []Arg{worktreeArg, {Name: "force", Flag: true, Bool: true, Description: "also a dirty worktree and an unmerged branch"}}},
+			Description: "remove the worktree (wt remove) and close its space; its branch goes when merged, a squash-merged PR included",
+			Args: []Arg{worktreeArg,
+				{Name: "force", Flag: true, Bool: true, Description: "also a dirty worktree (uncommitted or untracked files)"},
+				{Name: "delete_branch", Flag: true, Bool: true, Description: "delete the branch even when unmerged"},
+				{Name: "keep_branch", Flag: true, Bool: true, Description: "keep the branch, merged or not"}}},
 		{Name: "space.cleanup", Shows: true,
 			Description: "remove the worktrees (with their spaces and merged branches) that hold nothing unmerged, and say why the others stay; --dry-run only classifies",
 			Run:         func(c *Ctx, s *Step) (any, error) { return cleanup(c, false) },
@@ -259,9 +263,24 @@ func spaceList(c *Ctx, s *Step) (any, error) {
 }
 
 func spaceRemove(c *Ctx, s *Step) (any, error) {
-	force := s.Bool("force")
+	mode := core.BranchIfMerged
+	switch del, keep := s.Bool("delete_branch"), s.Bool("keep_branch"); {
+	case del && keep:
+		return nil, errors.New("--delete-branch and --keep-branch exclude each other")
+	case del:
+		mode = core.BranchDelete
+	case keep:
+		mode = core.BranchKeep
+	}
+	w, err := space.Find(c.Main, s.Str("worktree"))
+	if err != nil {
+		return nil, err
+	}
+	if mode == core.BranchIfMerged && w.Branch != "" && mergedPRCovers(c, w) {
+		mode = core.BranchDelete // worktrunk sees a squash merge as unmerged
+	}
 	c.progress("removing the worktree")
-	r, err := space.Remove(c.Host, c.Main, s.Str("worktree"), force, force)
+	r, err := space.RemoveWorktree(c.Host, w, s.Bool("force"), mode)
 	if err != nil {
 		return r, err
 	}
@@ -269,6 +288,28 @@ func spaceRemove(c *Ctx, s *Step) (any, error) {
 		c.CD = r.Main // the shell's directory is gone
 	}
 	return r, nil
+}
+
+// mergedPRCovers says whether w's branch has a merged PR (the latest) that holds its HEAD. Without gh, or with no
+// merged PR, it is false: worktrunk's own check decides.
+func mergedPRCovers(c *Ctx, w core.Worktree) bool {
+	out, err := core.Run(c.Main, "gh", "pr", "list", "--head", w.Branch, "--state", "merged", "--json", "number,headRefOid")
+	var list []pr
+	if err != nil || json.Unmarshal([]byte(out), &list) != nil || len(list) == 0 {
+		return false
+	}
+	p := list[0]
+	for _, q := range list[1:] {
+		if q.Number > p.Number {
+			p = q
+		}
+	}
+	head, err := core.Run(w.Path, "git", "rev-parse", "HEAD")
+	if err != nil {
+		return false
+	}
+	covered, _ := prCovers(w.Path, head, p)
+	return covered
 }
 
 func spaceClose(c *Ctx, s *Step) (any, error) {

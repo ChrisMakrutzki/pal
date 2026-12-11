@@ -29,7 +29,7 @@ func Builtins() []Command {
 			Steps: []string{"space.open $dir --dir --agent=$agent --task=$task --command=$command --replace=$replace --no-focus=$no_focus"}},
 		of("space.list", Command{Requires: repo, Description: "list this project's worktrees: branch, and whether a space shows it"}),
 		of("space.close", Command{Requires: repo, Description: "close a worktree's space, keeping the worktree"}),
-		of("space.remove", Command{Requires: repo, Confirm: true, Description: "remove a worktree (and its merged branch) and close its space"}),
+		of("space.remove", Command{Requires: repo, Confirm: true, Description: "remove a worktree (and its merged branch, a squash-merged PR included) and close its space"}),
 		of("space.cleanup", Command{Requires: repo, Confirm: true,
 			Description: "remove every worktree that is merged and clean, with its space; list why the others stay (--dry-run: only list)"}),
 

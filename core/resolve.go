@@ -350,19 +350,36 @@ func Prepare(w Worktree) error {
 	return nil
 }
 
-// Remove removes the worktree with worktrunk, which refuses a dirty worktree unless force and keeps an unmerged
-// branch unless deleteUnmerged.
-func Remove(w Worktree, force, deleteUnmerged bool) error {
+// BranchMode says what Remove does with the worktree's branch.
+type BranchMode int
+
+const (
+	BranchIfMerged BranchMode = iota // delete it when worktrunk sees it merged, else keep it
+	BranchDelete                     // delete it, merged or not (wt -D)
+	BranchKeep                       // keep it, merged or not (wt --no-delete-branch)
+)
+
+// Remove removes the worktree with worktrunk, which refuses a dirty worktree unless force; mode says what happens to
+// its branch.
+func Remove(w Worktree, force bool, mode BranchMode) error {
 	if w.Path == w.Main {
 		return fmt.Errorf("%s is the main checkout", ShortPath(w.Path))
 	}
+	_, err := Run(w.Main, "wt", removeArgs(w, force, mode)...)
+	return err
+}
+
+// removeArgs are the wt arguments that remove w.
+func removeArgs(w Worktree, force bool, mode BranchMode) []string {
 	args := []string{"-C", w.Main, "remove", "--foreground", "-y"}
 	if force {
 		args = append(args, "-f")
 	}
-	if deleteUnmerged {
+	switch mode {
+	case BranchDelete:
 		args = append(args, "-D")
+	case BranchKeep:
+		args = append(args, "--no-delete-branch")
 	}
-	_, err := Run(w.Main, "wt", append(args, w.Path)...)
-	return err
+	return append(args, w.Path)
 }

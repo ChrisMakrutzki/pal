@@ -157,8 +157,13 @@ func TestBind(t *testing.T) {
 
 	rm := find(t, "space remove")
 	v, err = rm.Bind(nil, vars)
-	if err != nil || v.Named["worktree"] != "/w" || v.Named["force"] != "false" {
+	if err != nil || v.Named["worktree"] != "/w" || v.Named["force"] != "false" ||
+		v.Named["delete_branch"] != "false" || v.Named["keep_branch"] != "false" {
 		t.Errorf("defaults: %v %v", v.Named, err)
+	}
+	if v, err := rm.Bind([]string{"--delete-branch", "--keep-branch"}, vars); err != nil ||
+		v.Named["delete_branch"] != "true" || v.Named["keep_branch"] != "true" {
+		t.Errorf("branch flags: %v %v", v.Named, err)
 	}
 	if v, _ := rm.Bind([]string{"--", "--odd-branch"}, vars); v.Named["worktree"] != "--odd-branch" {
 		t.Errorf("after --: %v", v.Named)

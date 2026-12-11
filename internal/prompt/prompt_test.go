@@ -173,7 +173,7 @@ func TestConfirm(t *testing.T) {
 	m := newModel(t)
 	typeText(m, "space remove feature --force")
 	press(m, tea.KeyMsg{Type: tea.KeyEnter})
-	if m.chosen != "" || m.confirm == "" || len(m.plan) != 1 || m.plan[0] != "space.remove feature --force=true" {
+	if m.chosen != "" || m.confirm == "" || len(m.plan) != 1 || m.plan[0] != "space.remove feature --force=true --delete-branch=false --keep-branch=false" {
 		t.Fatalf("first enter: chosen %q, confirm %q, plan %q", m.chosen, m.confirm, m.plan)
 	}
 	press(m, tea.KeyMsg{Type: tea.KeyEsc}) // cancels the question only

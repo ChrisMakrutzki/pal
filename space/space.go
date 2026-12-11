@@ -152,22 +152,24 @@ func Find(dir, key string) (core.Worktree, error) {
 }
 
 // Remove removes the worktree for key (a branch, or a path inside the worktree) in dir's repository, then closes its
-// space. The worktree goes first, so a refused removal (dirty, unmerged) leaves the space as it was.
-func Remove(h host.Host, dir, key string, force, deleteUnmerged bool) (Result, error) {
+// space. force allows a dirty worktree, mode says what happens to its branch. The worktree goes first, so a refused
+// removal (dirty) leaves the space as it was.
+func Remove(h host.Host, dir, key string, force bool, mode core.BranchMode) (Result, error) {
 	w, err := Find(dir, key)
 	if err != nil {
 		return Result{}, err
 	}
-	return RemoveWorktree(h, w, force, deleteUnmerged)
+	return RemoveWorktree(h, w, force, mode)
 }
 
-func RemoveWorktree(h host.Host, w core.Worktree, force, deleteUnmerged bool) (Result, error) {
+// RemoveWorktree is Remove for a worktree already found.
+func RemoveWorktree(h host.Host, w core.Worktree, force bool, mode core.BranchMode) (Result, error) {
 	r := Result{Host: h.Name(), Path: w.Path, Branch: w.Branch, Main: w.Main}
 	id, err := h.Find(w.Path)
 	if err != nil {
 		return r, err
 	}
-	if err := core.Remove(w, force, deleteUnmerged); err != nil {
+	if err := core.Remove(w, force, mode); err != nil {
 		return r, err
 	}
 	r.Removed = true

@@ -65,6 +65,42 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+func TestPRCovers(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	git(t, root, "init", "-q", repo)
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "work")
+	head := git(t, repo, "rev-parse", "HEAD")
+	p := pr{Number: 7, State: "MERGED", HeadRefOid: head}
+	if ok, reason := prCovers(repo, head, p); !ok || reason != "PR #7 merged" {
+		t.Errorf("at the PR head: %v %q", ok, reason)
+	}
+	os.WriteFile(filepath.Join(repo, "x"), []byte("x"), 0o644)
+	git(t, repo, "add", "x")
+	git(t, repo, "commit", "-q", "-m", "after the merge")
+	if ok, reason := prCovers(repo, git(t, repo, "rev-parse", "HEAD"), p); ok || !strings.Contains(reason, "commits were added") {
+		t.Errorf("commit after the PR head: %v %q", ok, reason)
+	}
+}
+
+func TestSpaceRemoveBothBranchFlags(t *testing.T) {
+	root := t.TempDir()
+	main, feat := filepath.Join(root, "main"), filepath.Join(root, "feat")
+	git(t, root, "init", "-q", main)
+	git(t, main, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, main, "worktree", "add", "-q", "-b", "feat", feat)
+	c := NewCtx(host.None{}, main)
+	s := &Step{vals: Values{Named: map[string]string{"worktree": feat, "force": "false", "delete_branch": "true", "keep_branch": "true"}}}
+	_, err := spaceRemove(c, s)
+	if err == nil || !strings.Contains(err.Error(), "--delete-branch") || !strings.Contains(err.Error(), "--keep-branch") {
+		t.Errorf("both branch flags: %v", err)
+	}
+	if _, err := os.Stat(feat); err != nil {
+		t.Errorf("worktree removed: %v", err)
+	}
+}
+
 func TestPlaceLabel(t *testing.T) {
 	for _, tc := range []struct {
 		p    host.Place
