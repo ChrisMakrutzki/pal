@@ -82,6 +82,14 @@ func TestSubmitTask(t *testing.T) {
 		t.Errorf("ready: %q %v, sent %q after %v", st, err, f.sent, f.sentAt)
 	}
 
+	// claude up without its session record yet: not ready, unlike an agent whose status can't be told
+	starting := errors.New("claude in b1 is starting")
+	f = &fakeAgent{statuses: []string{"", "", "idle", "working"}, errs: []error{starting, starting}}
+	if st, err := SubmitTask(f, "claude", "b1", "do it", time.Second); err != nil || st != "working" ||
+		len(f.sent) != 1 || f.sentAt[0] != 3 {
+		t.Errorf("starting: %q %v, sent %q after %v", st, err, f.sent, f.sentAt)
+	}
+
 	// never up: nothing sent, the last error said
 	f = &fakeAgent{statuses: []string{""}, errs: []error{notUp}}
 	if _, err := SubmitTask(f, "claude", "b1", "do it", 20*time.Millisecond); err == nil || len(f.sent) != 0 ||

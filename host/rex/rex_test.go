@@ -2,6 +2,8 @@ package rex
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -173,5 +175,30 @@ func TestStatusOfAnotherAgent(t *testing.T) {
 	fg = `{"foreground":{"pid":4243,"name":"zsh"}}`
 	if _, err := (places{}).Status("s1 w1 b1"); err == nil || errors.Is(err, host.ErrNoStatus) {
 		t.Errorf("shell: %v", err)
+	}
+}
+
+func TestStatusOfAStartingClaude(t *testing.T) {
+	home := t.TempDir() // no session record yet
+	t.Setenv("HOME", home)
+	_, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
+		if slices.Contains(cmd, "block.method") {
+			return `{"foreground":{"pid":4244,"name":"claude"}}`, nil
+		}
+		return "", nil
+	})
+	defer restore()
+	if _, err := (places{}).Status("s1 w1 b1"); err == nil || errors.Is(err, host.ErrNoStatus) || !strings.Contains(err.Error(), "claude in s1 w1 b1 is starting") {
+		t.Errorf("starting: %v", err)
+	}
+	dir := filepath.Join(home, ".claude", "sessions")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "4244.json"), []byte(`{"status":"idle"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := (places{}).Status("s1 w1 b1"); err != nil || st != "idle" {
+		t.Errorf("up: %q %v", st, err)
 	}
 }

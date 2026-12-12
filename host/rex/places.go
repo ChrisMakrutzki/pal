@@ -159,7 +159,11 @@ func (places) Status(id string) (string, error) {
 	}
 	st, _ := kit.ClaudeStatus(proc.Foreground.PID)
 	if st == "" {
-		if a := foregroundAgent(proc.Foreground.PID, proc.Foreground.Name); a != "" {
+		a := foregroundAgent(proc.Foreground.PID, proc.Foreground.Name)
+		if a == "claude" { // up, but no session record yet: not ready, unlike an agent Rex can never read
+			return "", fmt.Errorf("claude in %s is starting", id)
+		}
+		if a != "" {
 			return "", noStatus(fmt.Sprintf("%s runs in %s, but only claude tells Rex users whether it is working (the herdr app knows for every agent)", a, id))
 		}
 		return "", fmt.Errorf("no agent runs in %s", id)
@@ -173,8 +177,8 @@ type noStatus string
 func (e noStatus) Error() string { return string(e) }
 func (e noStatus) Unwrap() error { return host.ErrNoStatus }
 
-// foregroundAgent is the known agent other than claude (whose session record says more) that the foreground
-// program pid named name runs, or "". Only a script runtime's command line is read, so a shell costs nothing.
+// foregroundAgent is the known agent (claude, codex, pi) that the foreground program pid named name runs, or "".
+// Only a script runtime's command line is read, so a shell costs nothing.
 func foregroundAgent(pid int, name string) string {
 	if a := host.AgentOf(name, ""); a != "" || pid <= 0 || !host.IsScriptRuntime(name) {
 		return a
