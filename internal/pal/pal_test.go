@@ -499,6 +499,9 @@ func TestStepValueStartingWithDashes(t *testing.T) {
 	if _, s, _, err := prepare("agent.wait a1 --after-start", nil); err != nil || !s.Bool("after_start") {
 		t.Errorf("--after-start: %v", err)
 	}
+	if _, s, _, err := prepare("agent.wait a1 --through-prompts", nil); err != nil || !s.Bool("through_prompts") {
+		t.Errorf("--through-prompts: %v", err)
+	}
 }
 
 // Every built-in command's steps read against their step's arguments, with defaults only.

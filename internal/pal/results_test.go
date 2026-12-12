@@ -20,6 +20,7 @@ func TestResultText(t *testing.T) {
 		"no agents":        {AgentList{}, "no agents", `[]`},
 		"agent blocked":    {AgentResult{ID: "a1", Status: "blocked", NeedsYou: true}, "a1: blocked, needs you", `{"id":"a1","status":"blocked","needs_you":true}`},
 		"agent idle":       {AgentResult{ID: "a1", Status: "idle"}, "a1: idle", `{"id":"a1","status":"idle"}`},
+		"agent needed you": {AgentResult{ID: "a1", Status: "done", NeededYou: true}, "a1: done, needed you", `{"id":"a1","status":"done","needed_you":true}`},
 		"ports":            {PortList{}, "no dev servers running", `[]`},
 		"cleanup":          {CleanupList{{Branch: "feat", Verdict: "removable", Reason: "PR #1 merged"}}, "removable  feat  PR #1 merged", `[{"path":""`},
 		"branch":           {BranchResult{Branch: "feat", Onto: "origin/main", Result: "rebased"}, "feat rebased onto origin/main", `{"branch":"feat"`},

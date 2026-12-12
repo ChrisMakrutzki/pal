@@ -34,39 +34,58 @@ func (f *fakeAgent) Status(id string) (string, error) {
 
 func TestWaitAgent(t *testing.T) {
 	// idle and not just sent to: done at once
-	if st, err := WaitAgent(&fakeAgent{statuses: []string{"idle"}}, "a", false, time.Minute); err != nil || st != "idle" {
-		t.Errorf("idle: %q %v", st, err)
+	if st, ny, err := WaitAgent(&fakeAgent{statuses: []string{"idle"}}, "a", false, false, time.Minute); err != nil || st != "idle" || ny {
+		t.Errorf("idle: %q %v %v", st, ny, err)
 	}
 	// just sent to: the idle before the turn starts doesn't count
 	f := &fakeAgent{statuses: []string{"idle", "working", "working", "done"}}
-	if st, err := WaitAgent(f, "a", true, time.Minute); err != nil || st != "done" || f.n != 4 {
+	if st, _, err := WaitAgent(f, "a", true, false, time.Minute); err != nil || st != "done" || f.n != 4 {
 		t.Errorf("after send: %q %v after %d", st, err, f.n)
 	}
 	// a turn that outlasts the timeout
-	if _, err := WaitAgent(&fakeAgent{statuses: []string{"working"}}, "a", false, time.Second); err == nil {
-		t.Error("timeout: no error")
+	if _, _, err := WaitAgent(&fakeAgent{statuses: []string{"working"}}, "a", false, false, time.Second); err == nil || !strings.Contains(err.Error(), "still working") {
+		t.Errorf("timeout: %v", err)
 	}
 	// a turn that starts and ends idle again
 	f = &fakeAgent{statuses: []string{"idle", "working", "working", "idle"}}
-	if st, err := WaitAgent(f, "a", true, time.Minute); err != nil || st != "idle" || f.n != 4 {
+	if st, _, err := WaitAgent(f, "a", true, false, time.Minute); err != nil || st != "idle" || f.n != 4 {
 		t.Errorf("after start, back to idle: %q %v after %d", st, err, f.n)
 	}
 	// straight to a prompt: back at once, without the start window
 	start := time.Now()
-	if st, err := WaitAgent(&fakeAgent{statuses: []string{"idle", "blocked"}}, "a", true, time.Minute); err != nil || st != "blocked" || time.Since(start) > 5*time.Second {
-		t.Errorf("after start, blocked: %q %v after %s", st, err, time.Since(start))
+	if st, ny, err := WaitAgent(&fakeAgent{statuses: []string{"idle", "blocked"}}, "a", true, false, time.Minute); err != nil || st != "blocked" || !ny || time.Since(start) > 5*time.Second {
+		t.Errorf("after start, blocked: %q %v %v after %s", st, ny, err, time.Since(start))
 	}
 	// a prompt mid-turn ends a plain wait too
-	if st, err := WaitAgent(&fakeAgent{statuses: []string{"working", "blocked"}}, "a", false, time.Minute); err != nil || st != "blocked" {
-		t.Errorf("blocked: %q %v", st, err)
+	if st, ny, err := WaitAgent(&fakeAgent{statuses: []string{"working", "blocked"}}, "a", false, false, time.Minute); err != nil || st != "blocked" || !ny {
+		t.Errorf("blocked: %q %v %v", st, ny, err)
 	}
 	// a turn that ran between two reads
-	if st, err := WaitAgent(&fakeAgent{statuses: []string{"idle", "done"}}, "a", true, time.Minute); err != nil || st != "done" {
+	if st, _, err := WaitAgent(&fakeAgent{statuses: []string{"idle", "done"}}, "a", true, false, time.Minute); err != nil || st != "done" {
 		t.Errorf("after start, changed: %q %v", st, err)
 	}
 	// no turn starts: an error, not done
-	if st, err := WaitAgent(&fakeAgent{statuses: []string{"idle"}}, "a", true, 2*time.Second); err == nil || !strings.Contains(err.Error(), "did not start a turn") || st != "idle" {
+	if st, _, err := WaitAgent(&fakeAgent{statuses: []string{"idle"}}, "a", true, false, 2*time.Second); err == nil || !strings.Contains(err.Error(), "did not start a turn") || st != "idle" {
 		t.Errorf("no turn: %q %v", st, err)
+	}
+
+	// through prompts: blocked is waited through, and reported
+	f = &fakeAgent{statuses: []string{"working", "blocked", "blocked", "working", "done"}}
+	if st, ny, err := WaitAgent(f, "a", false, true, time.Minute); err != nil || st != "done" || !ny || f.n != 5 {
+		t.Errorf("through prompts: %q %v %v after %d", st, ny, err, f.n)
+	}
+	// through prompts after start: the blocked read starts the turn, then is waited through
+	f = &fakeAgent{statuses: []string{"idle", "blocked", "working", "idle"}}
+	if st, ny, err := WaitAgent(f, "a", true, true, time.Minute); err != nil || st != "idle" || !ny || f.n != 4 {
+		t.Errorf("through prompts after start: %q %v %v after %d", st, ny, err, f.n)
+	}
+	// through prompts, never blocked
+	if st, ny, err := WaitAgent(&fakeAgent{statuses: []string{"working", "done"}}, "a", false, true, time.Minute); err != nil || st != "done" || ny {
+		t.Errorf("through prompts, not blocked: %q %v %v", st, ny, err)
+	}
+	// through prompts, blocked until the timeout
+	if st, ny, err := WaitAgent(&fakeAgent{statuses: []string{"blocked"}}, "a", false, true, 2*time.Second); err == nil || !strings.Contains(err.Error(), "still blocked") || st != "blocked" || !ny {
+		t.Errorf("through prompts, timeout: %q %v %v", st, ny, err)
 	}
 }
 

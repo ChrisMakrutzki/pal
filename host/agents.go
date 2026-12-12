@@ -20,35 +20,44 @@ type Agents interface {
 // afterStart waits for the turn that is starting (a message just sent) instead of taking the agent as it is now: it
 // first gives a turn up to 20 seconds (or timeout, if shorter) to show, as working, blocked or any other status than
 // the one read first (a turn that ran between two reads), and fails when none does, so "never started" doesn't read
-// as "done".
-func WaitAgent(a Agents, id string, afterStart bool, timeout time.Duration) (string, error) {
+// as "done". throughPrompts keeps waiting while the agent is blocked as well, for the user to answer the prompt, and
+// returns the first status that is neither working nor blocked. neededYou reports whether any status read during the
+// wait was blocked.
+func WaitAgent(a Agents, id string, afterStart, throughPrompts bool, timeout time.Duration) (status string, neededYou bool, err error) {
 	deadline := time.Now().Add(timeout)
-	st, err := a.Status(id)
+	read := func() (string, error) {
+		st, err := a.Status(id)
+		if st == "blocked" {
+			neededYou = true
+		}
+		return st, err
+	}
+	st, err := read()
 	if err != nil {
-		return "", err
+		return "", neededYou, err
 	}
 	if afterStart {
 		window, first := min(20*time.Second, timeout), st
 		for start := time.Now(); st == first && st != "working" && st != "blocked"; {
 			if time.Since(start) >= window {
-				return st, fmt.Errorf("the agent did not start a turn within %s", window)
+				return st, neededYou, fmt.Errorf("the agent did not start a turn within %s", window)
 			}
 			time.Sleep(time.Second)
-			if st, err = a.Status(id); err != nil {
-				return "", err
+			if st, err = read(); err != nil {
+				return "", neededYou, err
 			}
 		}
 	}
-	for st == "working" {
+	for st == "working" || throughPrompts && st == "blocked" {
 		if time.Now().After(deadline) {
-			return st, fmt.Errorf("still working after %s", timeout)
+			return st, neededYou, fmt.Errorf("still %s after %s", st, timeout)
 		}
 		time.Sleep(1500 * time.Millisecond)
-		if st, err = a.Status(id); err != nil {
-			return "", err
+		if st, err = read(); err != nil {
+			return "", neededYou, err
 		}
 	}
-	return st, nil
+	return st, neededYou, nil
 }
 
 // WaitAgents waits until one of the agents at ids stops working, up to timeout, and returns the first of them (in

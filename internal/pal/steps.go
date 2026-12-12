@@ -125,7 +125,8 @@ func init() {
 			Args:        []Arg{agentArg, {Name: "lines", Flag: true, Default: "100", Description: "how many of the last lines (0: all)"}}},
 		{Name: "agent.wait", Run: agentWait,
 			Args: []Arg{agentsArg, timeoutArg("600", "to wait"),
-				{Name: "after_start", Flag: true, Bool: true, Description: "wait for the turn that is starting: until the agent has worked and stopped (one agent only)"}},
+				{Name: "after_start", Flag: true, Bool: true, Description: "wait for the turn that is starting: until the agent has worked and stopped (one agent only)"},
+				{Name: "through_prompts", Flag: true, Bool: true, Description: "keep waiting while the agent is blocked on a prompt the user answers; the result says needed_you if it was (one agent only)"}},
 			Description: "wait until an agent stops working, or needs you (a prompt); given several, until the first of them does"},
 
 		{Name: "open.app", Run: openApp, Description: "open a worktree in a macOS app",

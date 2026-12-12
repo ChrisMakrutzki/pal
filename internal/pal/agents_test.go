@@ -68,7 +68,7 @@ func TestAgentArgsBind(t *testing.T) {
 	if s := bind("agent list --dir x --label y"); s.Str("dir") != "x" || s.Str("label") != "y" {
 		t.Errorf("list: %v", s.vals.Named)
 	}
-	if got := find(t, "agent wait").Usage(); got != "agent wait <agent…> [--timeout <timeout>] [--after-start]" {
+	if got := find(t, "agent wait").Usage(); got != "agent wait <agent…> [--timeout <timeout>] [--after-start] [--through-prompts]" {
 		t.Errorf("usage: %s", got)
 	}
 }
