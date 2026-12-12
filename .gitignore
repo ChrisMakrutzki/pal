@@ -1,2 +1,4 @@
 /pal
 /dist/
+.werk/state/
+.werk/config.local.toml
