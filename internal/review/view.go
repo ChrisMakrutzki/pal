@@ -83,7 +83,8 @@ func Doc(file, name string, o Options) (Result, error) {
 func show(src source, o Options) (Result, error) {
 	colours() // asks the terminal, before bubbletea takes its input
 	m := &model{src: src, review: o.Review, abandoned: o.Abandoned, mark: -1}
-	out, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+	// No mouse reporting: the terminal keeps clicks and drags, so text can be selected and copied.
+	out, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
 	if fm, ok := out.(*model); ok && fm.result.Verdict != "" {
 		return fm.result, nil
 	}
@@ -224,14 +225,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cursor = m.find(a)
 		m.follow()
 		return m, next
-	case tea.MouseMsg:
-		switch msg.Button {
-		case tea.MouseButtonWheelUp:
-			m.scroll(-3)
-		case tea.MouseButtonWheelDown:
-			m.scroll(3)
-		}
-		return m, nil
 	case tea.KeyMsg:
 		if msg.Paste && m.edit == nil && m.picker == nil {
 			m.status = "pasted text is only taken in a comment: c opens one"
@@ -638,11 +631,6 @@ func (m *model) seek(dir int, is func(row) bool) {
 			return
 		}
 	}
-}
-
-func (m *model) scroll(n int) {
-	m.offset = max(0, min(m.offset+n, len(m.rows)-m.body()))
-	m.cursor = max(m.offset, min(m.cursor, m.offset+m.body()-1))
 }
 
 // matches is the indices of the picker's entries whose label contains the query, ignoring case.
