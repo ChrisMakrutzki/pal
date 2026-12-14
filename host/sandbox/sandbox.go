@@ -22,6 +22,11 @@ func Fake(respond func(cmd []string, stdin string) (string, error)) (calls *[]st
 	return kit.Fake(respond)
 }
 
+// Available says the container CLI is installed and its service is running: container system status succeeds.
+func Available() bool {
+	return kit.Call(nil, "", "container", "system", "status") == nil
+}
+
 // Load is the [sandbox] table of the worktree's config (its own, else the main checkout's), nil when it has none or
 // the config can't be read.
 func Load(main, worktree string) (*core.SandboxConfig, error) {

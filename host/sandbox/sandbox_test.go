@@ -240,3 +240,17 @@ func TestStopRemove(t *testing.T) {
 		t.Errorf("no sandbox: calls %q", *calls)
 	}
 }
+
+// Available asks container system status, and only that: success is a running runtime, any error none.
+func TestAvailable(t *testing.T) {
+	var fail error
+	calls, restore := Fake(func([]string, string) (string, error) { return "", fail })
+	defer restore()
+	if !Available() || !reflect.DeepEqual(*calls, []string{"container system status"}) {
+		t.Errorf("succeeding: calls %q", *calls)
+	}
+	fail = errors.New("apiserver is not running")
+	if Available() {
+		t.Error("failing: available")
+	}
+}

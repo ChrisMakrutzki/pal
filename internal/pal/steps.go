@@ -77,8 +77,8 @@ func init() {
 			Description: "fetch origin, then rebase the worktree's branch onto origin's default branch, or fast-forward that branch itself; uncommitted changes stay (it refuses when they touch files the update changes), and a rebase with conflicts is aborted"},
 		{Name: "status", Shows: true, Reads: true, Run: func(c *Ctx, s *Step) (any, error) { return GetStatus(c) },
 			Description: "the worktree's branch against the default one, its PR with checks and review, and what runs in it"},
-		{Name: "host", Shows: true, Reads: true, Run: func(c *Ctx, s *Step) (any, error) { return hostOf(c.Host), nil },
-			Description: "the terminal app pal runs in (rex, herdr-app or none) and its session"},
+		{Name: "host", Shows: true, Reads: true, Run: func(c *Ctx, s *Step) (any, error) { return hostOf(c), nil },
+			Description: "the terminal app pal runs in (rex, herdr-app or none) and its session, and whether a sandbox can run here and the project sets one"},
 
 		{Name: "run.start", Run: runStart,
 			Description: "start a run configuration in its tab (no app: in the foreground, or detached with a log)",
