@@ -5,9 +5,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ChrisMakrutzki/pal/core"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 // fakeTabs is one tab whose output grows with each read, after outputs[0] before the start.
@@ -176,5 +180,158 @@ func TestIsTab(t *testing.T) {
 		if IsTab(shown, "run: Staging") != want {
 			t.Errorf("IsTab(%q) = %v", shown, !want)
 		}
+	}
+}
+
+// sandboxed is a worktree of a repo whose config has [sandbox] and the given run tables; root is free of symlinks
+// (/var is /private/var on macOS), as git reports paths.
+func sandboxed(t *testing.T, runs string) (main, worktree string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, worktree = filepath.Join(root, "main"), filepath.Join(root, "main.feat")
+	for _, args := range [][]string{
+		{"init", "-q", main},
+		{"-C", main, "commit", "-q", "--allow-empty", "-m", "base"},
+		{"-C", main, "worktree", "add", "-q", "-b", "feat", worktree},
+	} {
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t", "-c", "init.defaultBranch=main"}, args...)...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	os.MkdirAll(filepath.Join(main, core.ConfigDir), 0o755)
+	cfg := "[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n" + runs
+	if err := os.WriteFile(filepath.Join(main, core.ConfigDir, "config.toml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return main, worktree
+}
+
+// fakeBox fakes the container CLI: the container name runs at 192.168.64.3 when running is set, and each snapshot
+// is the next of snaps (the last one repeats). It returns the calls.
+func fakeBox(t *testing.T, name string, running bool, snaps ...string) *[]string {
+	t.Helper()
+	n := 0
+	calls, restore := sandbox.Fake(func(cmd []string, _ string) (string, error) {
+		switch {
+		case cmd[1] == "list" && running:
+			return `[{"configuration":{"id":"` + name + `"},"status":{"state":"running","networks":[{"ipv4Address":"192.168.64.3/24"}]}}]`, nil
+		case cmd[1] == "list":
+			return `[{"configuration":{"id":"` + name + `"},"status":{"state":"stopped","networks":[]}}]`, nil
+		case cmd[1] == "exec" && strings.HasPrefix(cmd[len(cmd)-1], "kill "):
+			return "", nil
+		case cmd[1] == "exec":
+			s := snaps[min(n, len(snaps)-1)]
+			n++
+			return s, nil
+		}
+		return "", fmt.Errorf("unexpected %q", cmd)
+	})
+	t.Cleanup(restore)
+	return calls
+}
+
+// snap is a container snapshot: npm start (pid 40, in cwd) runs node (pid 57), which listens on port, if not 0.
+func snap(port int, cwd, command string) string {
+	s := "P 1 0\nA 1 sleep\x00infinity\x00\nC 1 /\n" +
+		"P 40 1\nA 40 " + strings.ReplaceAll(command, " ", "\x00") + "\x00\nC 40 " + cwd + "\n" +
+		"P 57 40\nA 57 node\x00server.js\x00\nC 57 " + cwd + "\n"
+	if port > 0 {
+		s = fmt.Sprintf("T 00000000:%04X 0A 900\nT 00000000000000000000000000000000:%04X 0A 901\n", port, port) + s + "S 57 900\nS 57 901\n"
+	}
+	return s
+}
+
+func TestRunningInSandbox(t *testing.T) {
+	main, worktree := sandboxed(t, "")
+	name := sandbox.Name(main, worktree)
+	dev := Config{Name: "dev", Command: "npm start", Port: 4200}
+	cfgs := []Config{dev}
+	fakeBox(t, name, true, snap(4200, worktree, "npm start"))
+	if !Running(cfgs, dev, worktree) || Address(worktree) != "192.168.64.3" {
+		t.Errorf("listener in the container: not running (address %q)", Address(worktree))
+	}
+	fakeBox(t, name, true, snap(4300, worktree, "npm start"))
+	if Running(cfgs, dev, worktree) {
+		t.Errorf("listener on another port: running")
+	}
+	calls := fakeBox(t, name, false, snap(4200, worktree, "npm start"))
+	if Running(cfgs, dev, worktree) || Address(worktree) != "" {
+		t.Errorf("container stopped: running")
+	}
+	for _, c := range *calls {
+		if strings.Contains(c, " exec ") {
+			t.Errorf("container stopped: looked inside: %q", c)
+		}
+	}
+
+	// a port_file port counts only for a listener whose cwd is in the worktree
+	os.WriteFile(filepath.Join(worktree, ".port"), []byte("4300\n"), 0o644)
+	pf := Config{Name: "pf", Command: "npm start", PortFile: ".port"}
+	fakeBox(t, name, true, snap(4300, worktree+"/web", "npm start"))
+	if !Running([]Config{pf}, pf, worktree) {
+		t.Errorf("port_file, cwd in the worktree: not running")
+	}
+	fakeBox(t, name, true, snap(4300, worktree+".other", "npm start"))
+	if Running([]Config{pf}, pf, worktree) {
+		t.Errorf("port_file, cwd in another worktree: running")
+	}
+
+	// configs sharing a port: the one whose command an ancestor runs
+	staging, prod := Config{Name: "Staging", Command: "npm start", Port: 4200}, Config{Name: "Prod", Command: "npm start -- --prod", Port: 4200}
+	shared := []Config{staging, prod}
+	fakeBox(t, name, true, snap(4200, worktree, "npm start -- --prod"))
+	if !Running(shared, prod, worktree) || Running(shared, staging, worktree) {
+		t.Errorf("shared port: Prod %v, Staging %v; want only Prod", Running(shared, prod, worktree), Running(shared, staging, worktree))
+	}
+}
+
+// hostTabs fails the test when a host terminal is interrupted.
+type hostTabs struct {
+	fakeTabs
+	t *testing.T
+}
+
+func (h *hostTabs) Interrupt(term string) error {
+	h.t.Errorf("host Interrupt(%q)", term)
+	return nil
+}
+
+func TestStopInSandbox(t *testing.T) {
+	main, worktree := sandboxed(t, "")
+	name := sandbox.Name(main, worktree)
+	dev := Config{Name: "dev", Command: "npm start", Port: 4200}
+	tabs := &hostTabs{t: t}
+	on, off := snap(4200, worktree, "npm start"), snap(0, worktree, "npm start")
+	calls := fakeBox(t, name, true, on, on, off)
+	if err := Stop(tabs, dev, worktree); err != nil {
+		t.Fatal(err)
+	}
+	list, look := "container list --all --format json", "container exec "+name+" sh -c "
+	want := []string{list, look, "container exec " + name + " sh -c kill -INT 57", look, look}
+	if len(*calls) != len(want) {
+		t.Fatalf("calls %q, want %q", *calls, want)
+	}
+	for i, c := range *calls {
+		if !strings.HasPrefix(c, want[i]) || want[i] == look && strings.Contains(c, "kill") {
+			t.Errorf("call %d: %q, want %q…", i, c, want[i])
+		}
+	}
+
+	// the container isn't running: nothing to stop
+	calls = fakeBox(t, name, false, on)
+	if err := Stop(tabs, dev, worktree); err != nil || len(*calls) != 1 {
+		t.Errorf("container stopped: %v %q", err, *calls)
+	}
+
+	defer func(w time.Duration) { boxWait = w }(boxWait)
+	boxWait = 600 * time.Millisecond
+	fakeBox(t, name, true, on)
+	if err := Stop(tabs, dev, worktree); err == nil || err.Error() != "port 192.168.64.3:4200 is still in use" {
+		t.Errorf("never freed: %v", err)
 	}
 }

@@ -526,8 +526,9 @@ func runStop(c *Ctx, s *Step) (any, error) {
 // RunState is a run configuration and whether it runs, as run.list reports it.
 type RunState struct {
 	run.Config
-	Running bool `json:"running"`
-	Port    int  `json:"port,omitempty"`
+	Running bool   `json:"running"`
+	Port    int    `json:"port,omitempty"`
+	Address string `json:"address,omitempty"` // the sandbox container's, when it runs in one
 }
 
 // RunList is what run.list reports.
@@ -541,7 +542,7 @@ func (l RunList) Text() string {
 				state = "running"
 			}
 			if s.Port > 0 {
-				port = fmt.Sprintf(":%d", s.Port)
+				port = fmt.Sprintf("%s:%d", s.Address, s.Port)
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, state, port, s.Command)
 		}
@@ -554,8 +555,13 @@ func runList(c *Ctx, s *Step) (any, error) {
 		return nil, err
 	}
 	out := RunList{}
+	addr := run.Address(c.Worktree)
 	for _, cfg := range cfgs {
-		out = append(out, RunState{cfg, run.Running(cfgs, cfg, c.Worktree), run.PortIn(cfg, c.Worktree)})
+		st := RunState{cfg, run.Running(cfgs, cfg, c.Worktree), run.PortIn(cfg, c.Worktree), ""}
+		if st.Running {
+			st.Address = addr
+		}
+		out = append(out, st)
 	}
 	return out, nil
 }
