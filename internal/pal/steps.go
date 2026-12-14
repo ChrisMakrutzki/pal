@@ -183,10 +183,7 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 		return nil, fmt.Errorf("--base: only for a new branch")
 	}
 	if a := s.Str("agent"); a != "" || so.Task != "" {
-		if so.Agent, err = c.agentCommand(a, s); err != nil {
-			return nil, err
-		}
-		if so.AllowDirs, err = c.allowDirs(s); err != nil {
+		if so.Agent, so.AllowDirs, err = c.agentCommand(a, s); err != nil {
 			return nil, err
 		}
 	} else if s.Str("model") != "" || len(s.List("allow_dir")) > 0 {
@@ -215,38 +212,29 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 }
 
 // agentCommand is the words of the agent's command line: agent (a command such as "claude --verbose"; "" for the
-// default agent), then the step's --model and --allow-dir (resolved like a --dir target) in that agent's spelling.
-func (c *Ctx) agentCommand(agent string, s *Step) ([]string, error) {
-	words := strings.Fields(agent)
+// default agent), then the step's --model and --allow-dir (resolved like a --dir target) in that agent's spelling;
+// dirs are those --allow-dir folders, resolved.
+func (c *Ctx) agentCommand(agent string, s *Step) (words, dirs []string, err error) {
+	words = strings.Fields(agent)
 	if len(words) == 0 {
 		a, err := defaultAgent()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		words = []string{a}
 	}
-	dirs, err := c.allowDirs(s)
-	if err != nil {
-		return nil, err
-	}
-	flags, err := host.AgentFlags(filepath.Base(words[0]), s.Str("model"), dirs)
-	if err != nil {
-		return nil, err
-	}
-	return append(words, flags...), nil
-}
-
-// allowDirs are the step's --allow-dir folders, resolved like a --dir target.
-func (c *Ctx) allowDirs(s *Step) ([]string, error) {
-	var dirs []string
 	for _, d := range s.List("allow_dir") {
 		t, err := c.dirTarget(d)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		dirs = append(dirs, t.Key)
 	}
-	return dirs, nil
+	flags, err := host.AgentFlags(filepath.Base(words[0]), s.Str("model"), dirs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(words, flags...), dirs, nil
 }
 
 // dirTarget is the directory p names (~/…, absolute, or relative to where pal started) as a target.
@@ -592,7 +580,7 @@ func defaultAgent() (string, error) {
 }
 
 func agentStart(c *Ctx, s *Step) (any, error) {
-	words, err := c.agentCommand(s.Str("agent"), s)
+	words, _, err := c.agentCommand(s.Str("agent"), s)
 	if err != nil {
 		return nil, err
 	}

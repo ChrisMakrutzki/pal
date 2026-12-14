@@ -237,7 +237,8 @@ func TestAgentCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return c.agentCommand(s.Str("agent"), s)
+		words, _, err := c.agentCommand(s.Str("agent"), s)
+		return words, err
 	}
 	for _, tc := range []struct {
 		step string
