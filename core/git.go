@@ -147,6 +147,10 @@ const ConfigDir = ".pal"
 //	command = "npm start"
 //	port = 4200                  # or port_file = ".dev-server-port", a file in the worktree holding the port
 //
+//	[sandbox]                    # one Apple container per space, started when it opens (see SandboxConfig)
+//	runtime = "apple"
+//	image = "ubuntu:24.04"
+//
 // Commands run with $PAL_MAIN set to the main checkout, for scripts kept in .pal/.
 // pal reads its [[commands]] from the same file.
 type Config struct {
@@ -155,7 +159,19 @@ type Config struct {
 		Name    string
 		Command string
 	}
-	Run []RunConfig
+	Run     []RunConfig
+	Sandbox *SandboxConfig `toml:"sandbox"` // nil when the table is missing: no sandbox
+}
+
+// SandboxConfig is [sandbox]: each space gets its own container, started before the space is made, stopped when it
+// closes and deleted with its worktree.
+type SandboxConfig struct {
+	Runtime string   `toml:"runtime"` // "apple" (the container CLI), the only one for now
+	Image   string   `toml:"image"`
+	CPUs    int      `toml:"cpus"`   // 0: the runtime's default
+	Memory  string   `toml:"memory"` // passed as given, e.g. "8G"; "": the runtime's default
+	Env     []string `toml:"env"`    // names of variables passed with their values from pal's environment, when set
+	Mounts  []string `toml:"mounts"` // extra host folders (~/… allowed), mounted at the same path
 }
 
 type RunConfig struct {

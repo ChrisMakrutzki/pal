@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -33,6 +34,32 @@ command = "y"
 	_ = os.WriteFile(f, []byte("[[run]\n"), 0o644)
 	if _, err := LoadConfig(dir); err == nil {
 		t.Fatal("broken config: want error")
+	}
+}
+
+func TestSandboxConfig(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "config.toml")
+	_ = os.WriteFile(f, []byte(`[sandbox]
+runtime = "apple"
+image = "ubuntu:24.04"
+cpus = 4
+memory = "8G"
+env = ["ANTHROPIC_API_KEY", "GH_TOKEN"]
+mounts = ["~/notes", "/opt/data"]
+`), 0o644)
+	c, err := ReadConfig(f)
+	want := SandboxConfig{Runtime: "apple", Image: "ubuntu:24.04", CPUs: 4, Memory: "8G",
+		Env: []string{"ANTHROPIC_API_KEY", "GH_TOKEN"}, Mounts: []string{"~/notes", "/opt/data"}}
+	if err != nil || c.Sandbox == nil || !reflect.DeepEqual(*c.Sandbox, want) {
+		t.Fatalf("got %+v %v", c.Sandbox, err)
+	}
+	_ = os.WriteFile(f, []byte("[sandbox]\n"), 0o644)
+	if c, err := ReadConfig(f); err != nil || c.Sandbox == nil {
+		t.Errorf("empty table: %+v %v, want an empty sandbox", c.Sandbox, err)
+	}
+	_ = os.WriteFile(f, []byte("issues_repo = \"o/r\"\n"), 0o644)
+	if c, err := ReadConfig(f); err != nil || c.Sandbox != nil {
+		t.Errorf("no table: %+v %v, want nil", c.Sandbox, err)
 	}
 }
 

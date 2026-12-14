@@ -1,0 +1,215 @@
+package sandbox
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/ChrisMakrutzki/pal/core"
+)
+
+func TestName(t *testing.T) {
+	for _, tc := range []struct{ main, worktree, want string }{
+		{"/x/pal", "/x/pal.feat_X", "pal-pal-pal.feat-x"},
+		{"/x/pal", "/x/pal", "pal-pal-pal"},
+		{"/x/My Repo", "/x/My Repo.fix #24!", "pal-my-repo-my-repo.fix-24-"},
+	} {
+		if got := Name(tc.main, tc.worktree); got != tc.want {
+			t.Errorf("Name(%q, %q) = %q, want %q", tc.main, tc.worktree, got, tc.want)
+		}
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t", "-c", "init.defaultBranch=main"}, args...)...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// repo is a main checkout with a .pal folder and a linked worktree whose .pal links to it; root is free of symlinks
+// (/var is /private/var on macOS), as git reports paths.
+func repo(t *testing.T) (root, main, worktree string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, worktree = filepath.Join(root, "main"), filepath.Join(root, "main.feat")
+	git(t, root, "init", "-q", main)
+	git(t, main, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, main, "worktree", "add", "-q", "-b", "feat", worktree)
+	if err := os.Mkdir(filepath.Join(main, core.ConfigDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(main, core.ConfigDir), filepath.Join(worktree, core.ConfigDir)); err != nil {
+		t.Fatal(err)
+	}
+	return root, main, worktree
+}
+
+func TestMounts(t *testing.T) {
+	root, main, worktree := repo(t)
+	home, state := filepath.Join(root, "home"), filepath.Join(root, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", state)
+	notes, outside, in := filepath.Join(home, "notes"), filepath.Join(root, "data"), filepath.Join(worktree, "sub")
+	for _, d := range []string{notes, outside, in} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &core.SandboxConfig{Runtime: "apple", Image: "img", Mounts: []string{"~/notes"}}
+	got, err := Mounts(c, main, worktree, []string{in, outside})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := filepath.Join(state, "wtspace", "tasks")
+	want := []string{worktree, filepath.Join(main, ".git"), filepath.Join(main, core.ConfigDir), outside, tasks, notes}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Mounts:\n got %q\nwant %q", got, want)
+	}
+	if fi, err := os.Stat(tasks); err != nil || !fi.IsDir() {
+		t.Errorf("tasks dir not made: %v", err)
+	}
+	got, err = Mounts(&core.SandboxConfig{}, main, main, nil)
+	if want := []string{main, tasks}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("main checkout: %q %v, want %q", got, err, want)
+	}
+}
+
+// fake answers container list with entries (id → status) and records the calls; fail makes the call with that verb
+// fail.
+func fake(t *testing.T, entries map[string]string, fail string) *[]string {
+	t.Helper()
+	calls, restore := Fake(func(cmd []string, _ string) (string, error) {
+		if len(cmd) > 1 && cmd[1] == fail {
+			return "", errors.New("container " + fail + ": boom")
+		}
+		if cmd[1] != "list" {
+			return "", nil
+		}
+		var l []string
+		for id, st := range entries {
+			l = append(l, `{"status":"`+st+`","configuration":{"id":"`+id+`"}}`)
+		}
+		return "[" + strings.Join(l, ",") + "]", nil
+	})
+	t.Cleanup(restore)
+	return calls
+}
+
+const list = "container list --all --format json"
+
+func TestValidate(t *testing.T) {
+	dir := t.TempDir()
+	colon := filepath.Join(dir, "a:b")
+	os.Mkdir(colon, 0o755)
+	for name, tc := range map[string]struct {
+		c    core.SandboxConfig
+		want string
+	}{
+		"docker":         {core.SandboxConfig{Runtime: "docker", Image: "i"}, `sandbox: unknown runtime "docker" (only "apple")`},
+		"no runtime":     {core.SandboxConfig{Image: "i"}, `sandbox: unknown runtime "" (only "apple")`},
+		"no image":       {core.SandboxConfig{Runtime: "apple"}, "image"},
+		"relative mount": {core.SandboxConfig{Runtime: "apple", Image: "i", Mounts: []string{"rel/dir"}}, "rel/dir"},
+		"missing mount":  {core.SandboxConfig{Runtime: "apple", Image: "i", Mounts: []string{dir + "/nope"}}, dir + "/nope"},
+		"colon mount":    {core.SandboxConfig{Runtime: "apple", Image: "i", Mounts: []string{colon}}, colon},
+	} {
+		calls := fake(t, nil, "")
+		err := Ensure(&tc.c, "/x/main", dir, nil)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+		if len(*calls) != 0 {
+			t.Errorf("%s: calls %q, want none", name, *calls)
+		}
+	}
+}
+
+func TestEnsure(t *testing.T) {
+	_, main, worktree := repo(t)
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("PAL_TEST_SET", "v=1")
+	os.Unsetenv("PAL_TEST_UNSET")
+	name := Name(main, worktree)
+	c := &core.SandboxConfig{Runtime: "apple", Image: "ubuntu:24.04", CPUs: 4, Memory: "8G",
+		Env: []string{"PAL_TEST_SET", "PAL_TEST_UNSET"}}
+	calls := fake(t, map[string]string{"other": "running"}, "")
+	if err := Ensure(c, main, worktree, nil); err != nil {
+		t.Fatal(err)
+	}
+	vol := func(p string) string { return "--volume " + p + ":" + p }
+	tasks := filepath.Join(state, "wtspace", "tasks")
+	run := "container run --detach --name " + name + " --cpus 4 --memory 8G --env PAL_TEST_SET=v=1 " +
+		strings.Join([]string{vol(worktree), vol(filepath.Join(main, ".git")), vol(filepath.Join(main, core.ConfigDir)), vol(tasks)}, " ") +
+		" ubuntu:24.04 sleep infinity"
+	if want := []string{list, run}; !reflect.DeepEqual(*calls, want) {
+		t.Errorf("missing:\n got %q\nwant %q", *calls, want)
+	}
+
+	bare := &core.SandboxConfig{Runtime: "apple", Image: "img"}
+	calls = fake(t, nil, "")
+	if err := Ensure(bare, main, main, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := "container run --detach --name " + Name(main, main) + " " + vol(main) + " " + vol(tasks) + " img sleep infinity"; len(*calls) != 2 || (*calls)[1] != want {
+		t.Errorf("no cpus, memory or env: %q, want %q", *calls, want)
+	}
+
+	for st, want := range map[string][]string{
+		"stopped": {list, "container start " + name},
+		"running": {list},
+	} {
+		calls = fake(t, map[string]string{name: st}, "")
+		if err := Ensure(c, main, worktree, nil); err != nil || !reflect.DeepEqual(*calls, want) {
+			t.Errorf("%s: %q %v, want %q", st, *calls, err, want)
+		}
+	}
+
+	fake(t, nil, "run")
+	if err := Ensure(c, main, worktree, nil); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("run fails: %v", err)
+	}
+	if err := Ensure(nil, main, worktree, nil); err != nil {
+		t.Errorf("no sandbox: %v", err)
+	}
+}
+
+func TestStopRemove(t *testing.T) {
+	c := &core.SandboxConfig{Runtime: "apple", Image: "img"}
+	main, worktree := "/x/pal", "/x/pal.feat"
+	name := Name(main, worktree)
+	for _, tc := range []struct {
+		status       string // "" for none
+		stop, remove []string
+	}{
+		{"running", []string{list, "container stop " + name}, []string{list, "container stop " + name, "container delete " + name}},
+		{"stopped", []string{list}, []string{list, "container delete " + name}},
+		{"", []string{list}, []string{list}},
+	} {
+		entries := map[string]string{"pal-pal-other": "running"}
+		if tc.status != "" {
+			entries[name] = tc.status
+		}
+		calls := fake(t, entries, "")
+		if err := Stop(c, main, worktree); err != nil || !reflect.DeepEqual(*calls, tc.stop) {
+			t.Errorf("Stop %q: %q %v, want %q", tc.status, *calls, err, tc.stop)
+		}
+		calls = fake(t, entries, "")
+		if err := Remove(c, main, worktree); err != nil || !reflect.DeepEqual(*calls, tc.remove) {
+			t.Errorf("Remove %q: %q %v, want %q", tc.status, *calls, err, tc.remove)
+		}
+	}
+	calls := fake(t, nil, "")
+	if Stop(nil, main, worktree) != nil || Remove(nil, main, worktree) != nil || len(*calls) != 0 {
+		t.Errorf("no sandbox: calls %q", *calls)
+	}
+}

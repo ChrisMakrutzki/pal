@@ -15,6 +15,7 @@ import (
 	"github.com/ChrisMakrutzki/pal/claude"
 	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 	"github.com/ChrisMakrutzki/pal/run"
 	"github.com/ChrisMakrutzki/pal/space"
 )
@@ -185,6 +186,9 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 		if so.Agent, err = c.agentCommand(a, s); err != nil {
 			return nil, err
 		}
+		if so.AllowDirs, err = c.allowDirs(s); err != nil {
+			return nil, err
+		}
 	} else if s.Str("model") != "" || len(s.List("allow_dir")) > 0 {
 		return nil, errors.New("--model and --allow-dir need --agent or --task: no agent would start")
 	}
@@ -221,6 +225,19 @@ func (c *Ctx) agentCommand(agent string, s *Step) ([]string, error) {
 		}
 		words = []string{a}
 	}
+	dirs, err := c.allowDirs(s)
+	if err != nil {
+		return nil, err
+	}
+	flags, err := host.AgentFlags(filepath.Base(words[0]), s.Str("model"), dirs)
+	if err != nil {
+		return nil, err
+	}
+	return append(words, flags...), nil
+}
+
+// allowDirs are the step's --allow-dir folders, resolved like a --dir target.
+func (c *Ctx) allowDirs(s *Step) ([]string, error) {
 	var dirs []string
 	for _, d := range s.List("allow_dir") {
 		t, err := c.dirTarget(d)
@@ -229,11 +246,7 @@ func (c *Ctx) agentCommand(agent string, s *Step) ([]string, error) {
 		}
 		dirs = append(dirs, t.Key)
 	}
-	flags, err := host.AgentFlags(filepath.Base(words[0]), s.Str("model"), dirs)
-	if err != nil {
-		return nil, err
-	}
-	return append(words, flags...), nil
+	return dirs, nil
 }
 
 // dirTarget is the directory p names (~/…, absolute, or relative to where pal started) as a target.
@@ -352,13 +365,19 @@ func spaceClose(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The sandbox container stops first, open space or not: closing the space can end this process.
+	_, main, _ := core.Locate(path)
+	sb, sbErr := sandbox.Load(main, path)
+	if sbErr == nil {
+		sbErr = sandbox.Stop(sb, main, path)
+	}
 	r := space.Result{Host: c.Host.Name(), Path: path, Main: c.Main}
 	id, err := c.Host.Find(path)
 	if err != nil || id == "" {
-		return r, err
+		return r, errors.Join(sbErr, err)
 	}
 	r.SpaceID = id
-	return r, c.Host.Close(id)
+	return r, errors.Join(sbErr, c.Host.Close(id))
 }
 
 // worktreePath is the top of the checkout key names: a directory (a worktree or the main checkout, also the default
