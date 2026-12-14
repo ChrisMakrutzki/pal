@@ -72,3 +72,17 @@ func TestAgentArgsBind(t *testing.T) {
 		t.Errorf("usage: %s", got)
 	}
 }
+
+// agent wait --through-prompts refuses several agents before polling any of them.
+func TestAgentWaitThroughPromptsRefusesSeveralAgents(t *testing.T) {
+	f := &appFake{agent: agentFake{statuses: []string{"working", "idle"}, sent: map[string]string{}}}
+	c := ctx(t)
+	c.Host = f
+	res, err := agentWait(c, &Step{vals: Values{Named: map[string]string{"agent": "a1 a2", "through_prompts": "true", "timeout": "5"}}})
+	if err == nil || err.Error() != "--through-prompts waits on one agent, not 2" || res != nil {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	if len(f.agent.statuses) != 2 {
+		t.Errorf("polled the agents: statuses left %q", f.agent.statuses)
+	}
+}
