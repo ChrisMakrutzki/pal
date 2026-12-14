@@ -251,16 +251,23 @@ func TestRunningInSandbox(t *testing.T) {
 	name := sandbox.Name(main, worktree)
 	dev := Config{Name: "dev", Command: "npm start", Port: 4200}
 	cfgs := []Config{dev}
+	addr := func() string {
+		a, err := Address(worktree)
+		if err != nil {
+			t.Errorf("Address: %v", err)
+		}
+		return a
+	}
 	fakeBox(t, name, true, snap(4200, worktree, "npm start"))
-	if !Running(cfgs, dev, worktree) || Address(worktree) != "192.168.64.3" {
-		t.Errorf("listener in the container: not running (address %q)", Address(worktree))
+	if !Running(cfgs, dev, worktree) || addr() != "192.168.64.3" {
+		t.Errorf("listener in the container: not running (address %q)", addr())
 	}
 	fakeBox(t, name, true, snap(4300, worktree, "npm start"))
 	if Running(cfgs, dev, worktree) {
 		t.Errorf("listener on another port: running")
 	}
 	calls := fakeBox(t, name, false, snap(4200, worktree, "npm start"))
-	if Running(cfgs, dev, worktree) || Address(worktree) != "" {
+	if Running(cfgs, dev, worktree) || addr() != "" {
 		t.Errorf("container stopped: running")
 	}
 	for _, c := range *calls {
@@ -322,6 +329,12 @@ func TestStopInSandbox(t *testing.T) {
 		}
 	}
 
+	// no port: nothing to look for, the container isn't asked
+	calls = fakeBox(t, name, true, on)
+	if err := Stop(tabs, Config{Name: "watch", Command: "npm run watch"}, worktree); err != nil || len(*calls) != 0 {
+		t.Errorf("no port: %v %q", err, *calls)
+	}
+
 	// the container isn't running: nothing to stop
 	calls = fakeBox(t, name, false, on)
 	if err := Stop(tabs, dev, worktree); err != nil || len(*calls) != 1 {
@@ -333,5 +346,67 @@ func TestStopInSandbox(t *testing.T) {
 	fakeBox(t, name, true, on)
 	if err := Stop(tabs, dev, worktree); err == nil || err.Error() != "port 192.168.64.3:4200 is still in use" {
 		t.Errorf("never freed: %v", err)
+	}
+}
+
+// A sandboxed worktree whose container can't be told about never falls back to the host: a config that can't be
+// read, a running container without an address, a look inside that fails while it still runs.
+func TestSandboxErrors(t *testing.T) {
+	main, worktree := sandboxed(t, "")
+	name := sandbox.Name(main, worktree)
+	dev := Config{Name: "dev", Command: "npm start", Port: 4200}
+	tabs := &hostTabs{t: t}
+
+	bare := `[{"configuration":{"id":"` + name + `"},"status":{"state":"running","networks":[]}}]`
+	_, restore := sandbox.Fake(func(cmd []string, _ string) (string, error) { return bare, nil })
+	if _, err := Address(worktree); err == nil || !strings.Contains(err.Error(), name) {
+		t.Errorf("no address: Address %v", err)
+	}
+	if err := Stop(tabs, dev, worktree); err == nil || !strings.Contains(err.Error(), name) {
+		t.Errorf("no address: Stop %v", err)
+	}
+	if Running([]Config{dev}, dev, worktree) {
+		t.Errorf("no address: running")
+	}
+	restore()
+
+	// the look after the interrupt fails: an error while the container runs, done once it stopped
+	on := snap(4200, worktree, "npm start")
+	for _, stopped := range []bool{false, true} {
+		looks, killed := 0, false
+		_, restore = sandbox.Fake(func(cmd []string, _ string) (string, error) {
+			switch {
+			case cmd[1] == "list" && killed && stopped:
+				return `[{"configuration":{"id":"` + name + `"},"status":{"state":"stopped","networks":[]}}]`, nil
+			case cmd[1] == "list":
+				return `[{"configuration":{"id":"` + name + `"},"status":{"state":"running","networks":[{"ipv4Address":"192.168.64.3/24"}]}}]`, nil
+			case strings.HasPrefix(cmd[len(cmd)-1], "kill "):
+				killed = true
+				return "", nil
+			}
+			if looks++; looks > 1 {
+				return "", fmt.Errorf("container exec %s: boom", name)
+			}
+			return on, nil
+		})
+		err := Stop(tabs, dev, worktree)
+		if stopped && err != nil || !stopped && (err == nil || !strings.Contains(err.Error(), "boom")) {
+			t.Errorf("look fails, container stopped %v: %v", stopped, err)
+		}
+		restore()
+	}
+
+	// a config that can't be read: an error, not the host
+	os.WriteFile(filepath.Join(main, core.ConfigDir, "config.toml"), []byte("[sandbox\n"), 0o644)
+	calls, restore := sandbox.Fake(func(cmd []string, _ string) (string, error) { return "", nil })
+	defer restore()
+	if err := Stop(tabs, dev, worktree); err == nil {
+		t.Errorf("broken config: Stop succeeded")
+	}
+	if _, err := Address(worktree); err == nil {
+		t.Errorf("broken config: Address succeeded")
+	}
+	if Running([]Config{dev}, dev, worktree) || Listeners(dev, worktree) != nil || len(*calls) != 0 {
+		t.Errorf("broken config: running, or calls %q", *calls)
 	}
 }

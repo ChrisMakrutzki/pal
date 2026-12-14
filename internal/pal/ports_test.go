@@ -173,6 +173,11 @@ func TestListPortsSandbox(t *testing.T) {
 	hostPort, _ := hostServer(t, worktree)
 	name := sandbox.Name(main, worktree)
 	os.Mkdir(worktree+"/web", 0o755)
+	// a run configuration on the host server's port: in a sandboxed worktree it runs in the container, so the host
+	// listener isn't it
+	f, _ := os.OpenFile(filepath.Join(main, core.ConfigDir, "config.toml"), os.O_APPEND|os.O_WRONLY, 0)
+	fmt.Fprintf(f, "\n[[run]]\nname = \"api\"\ncommand = \"go run .\"\nport = %d\n", hostPort)
+	f.Close()
 	fakeBoxes(t, nil,
 		&box{name: name, ip: "192.168.64.3", cwd: worktree + "/web", ports: []int{port}},
 		&box{name: "pal-other-x", ip: "192.168.64.4", cwd: "/elsewhere", ports: []int{port}}) // no checkout of this project
@@ -192,7 +197,7 @@ func TestListPortsSandbox(t *testing.T) {
 			b = p
 		}
 	}
-	if h.Port != hostPort || h.Worktree != worktree || h.Address != "" {
+	if h.Port != hostPort || h.Worktree != worktree || h.Address != "" || h.Config != "" {
 		t.Errorf("host listener: %+v", h)
 	}
 	want := PortState{Port: port, PID: 57, Command: "node", Worktree: worktree, Branch: "feat", Config: "dev", Address: "192.168.64.3", Container: name}

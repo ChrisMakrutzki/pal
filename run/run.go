@@ -187,13 +187,20 @@ func (b boxProcs) parentOf(pid int) int  { return b.Procs[pid].PPID }
 func (b boxProcs) argsOf(pid int) string { return b.Procs[pid].Args }
 
 // boxOf is the sandbox container of worktree dir's space, "" when dir isn't sandboxed: then its servers run on the
-// host.
-func boxOf(dir string) string {
+// host. A config that can't be read is an error, not the host: it may be a sandboxed one.
+func boxOf(dir string) (string, error) {
 	main, worktree := core.ProjectRoot(dir), WorktreeRoot(dir)
-	if c, err := sandbox.Load(main, worktree); err != nil || c == nil {
-		return ""
+	c, err := sandbox.Load(main, worktree)
+	if err != nil || c == nil {
+		return "", err
 	}
-	return sandbox.Name(main, worktree)
+	return sandbox.Name(main, worktree), nil
+}
+
+// Sandboxed reports whether worktree dir is sandboxed: its servers run in its container, not on the host.
+func Sandboxed(dir string) (bool, error) {
+	box, err := boxOf(dir)
+	return box != "", err
 }
 
 // inBox is the address of the container name and a snapshot of what runs in it; nothing runs when it doesn't run.
@@ -207,7 +214,10 @@ func inBox(name string) (ip string, s sandbox.Snapshot, err error) {
 
 // look is where worktree dir's servers are looked for: its sandbox container, or the host.
 func look(dir string) (procs, error) {
-	box := boxOf(dir)
+	box, err := boxOf(dir)
+	if err != nil {
+		return nil, err
+	}
 	if box == "" {
 		return hostProcs{}, nil
 	}
@@ -216,14 +226,13 @@ func look(dir string) (procs, error) {
 }
 
 // Address is the address worktree dir's servers listen on when it is sandboxed and its container runs (they run in
-// the container), "" otherwise.
-func Address(dir string) string {
-	box := boxOf(dir)
-	if box == "" {
-		return ""
+// the container), "" otherwise. A running container without an address is an error.
+func Address(dir string) (string, error) {
+	box, err := boxOf(dir)
+	if err != nil || box == "" {
+		return "", err
 	}
-	ip, _ := sandbox.Address(box)
-	return ip
+	return sandbox.Address(box)
 }
 
 // Listeners are the pids listening on c's port in worktree dir: on the host, or in its sandbox container when dir is
@@ -309,7 +318,14 @@ func owner(ps procs, cfgs []Config, pid int) *Config {
 // in none. It waits up to ten seconds for the port to be free. In a sandboxed worktree it stops what listens in the
 // container, inside it (see StopIn); nothing runs there when the container doesn't.
 func Stop(t Terminals, c Config, dir string) error {
-	if box := boxOf(dir); box != "" {
+	box, err := boxOf(dir)
+	if err != nil {
+		return err
+	}
+	if box != "" {
+		if PortIn(c, dir) == 0 {
+			return nil // no port to stop it by: nothing to look for
+		}
 		ip, s, err := inBox(box)
 		if err != nil || ip == "" {
 			return err
@@ -367,8 +383,8 @@ func StopIn(name, ip string, port int) error {
 	return stopInBox(name, ip, port, on(s), on)
 }
 
-// stopInBox sends SIGINT to pids in the container name, then polls it until on finds no listener (or it can't be
-// looked into, as it stopped), up to boxWait.
+// stopInBox sends SIGINT to pids in the container name, then polls it until on finds no listener (or the container
+// stopped), up to boxWait. Failing to look into a container that still runs is an error.
 func stopInBox(name, ip string, port int, pids []int, on func(sandbox.Snapshot) []int) error {
 	if len(pids) == 0 {
 		return nil
@@ -379,7 +395,14 @@ func stopInBox(name, ip string, port int, pids []int, on func(sandbox.Snapshot) 
 		}
 	}
 	for deadline := time.Now().Add(boxWait); ; time.Sleep(500 * time.Millisecond) {
-		if s, err := sandbox.Look(name); err != nil || len(on(s)) == 0 {
+		s, err := sandbox.Look(name)
+		if err != nil {
+			if ip, aerr := sandbox.Address(name); aerr == nil && ip == "" {
+				return nil // stopped meanwhile: nothing listens
+			}
+			return err
+		}
+		if len(on(s)) == 0 {
 			return nil
 		}
 		if time.Now().After(deadline) {

@@ -555,7 +555,10 @@ func runList(c *Ctx, s *Step) (any, error) {
 		return nil, err
 	}
 	out := RunList{}
-	addr := run.Address(c.Worktree)
+	addr, err := run.Address(c.Worktree)
+	if err != nil {
+		return nil, err
+	}
 	for _, cfg := range cfgs {
 		st := RunState{cfg, run.Running(cfgs, cfg, c.Worktree), run.PortIn(cfg, c.Worktree), ""}
 		if st.Running {

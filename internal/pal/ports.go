@@ -176,8 +176,12 @@ func listPorts(c *Ctx, all bool) ([]PortState, error) {
 		places[dir] = p
 		return p
 	}
-	// config is the worktree's run configuration on port, if any
-	config := func(worktree string, port int) string {
+	// config is the worktree's run configuration on port, if any; a host listener is none of a sandboxed worktree's,
+	// as those run in its container
+	config := func(worktree string, port int, onHost bool) string {
+		if sb, err := run.Sandboxed(worktree); onHost && (sb || err != nil) {
+			return ""
+		}
 		cfgs, err := run.Load(worktree)
 		if err != nil {
 			return ""
@@ -210,7 +214,7 @@ func listPorts(c *Ctx, all bool) ([]PortState, error) {
 			continue
 		}
 		out = append(out, PortState{Port: l.port, PID: l.pid, Command: l.cmd, Worktree: p.worktree, Branch: p.branch,
-			Config: config(p.worktree, l.port)})
+			Config: config(p.worktree, l.port, true)})
 	}
 	for _, l := range boxListeners() {
 		p := resolve(l.cwd)
@@ -218,7 +222,7 @@ func listPorts(c *Ctx, all bool) ([]PortState, error) {
 			continue
 		}
 		out = append(out, PortState{Port: l.port, PID: l.pid, Command: l.cmd, Worktree: p.worktree, Branch: p.branch,
-			Config: config(p.worktree, l.port), Address: l.ip, Container: l.container})
+			Config: config(p.worktree, l.port, false), Address: l.ip, Container: l.container})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Port < out[j].Port || out[i].Port == out[j].Port && out[i].Address < out[j].Address
