@@ -12,6 +12,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/ChrisMakrutzki/pal/core"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 	"github.com/ChrisMakrutzki/pal/space"
 )
 
@@ -232,23 +233,32 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 			item.Verdict = "removable"
 		default:
 			c.progress("removing " + core.ShortPath(w.Path))
-			var err error
+			var err, after error // after: a failure once the worktree is gone (its container, its space)
 			if samePath(w.Path, c.Worktree) {
+				sb, cfgErr := sandbox.Load(w.Main, w.Path) // before the worktree, and its .pal link, go
 				if own, err = c.Host.Find(w.Path); err == nil {
 					err = core.Remove(w, false, core.BranchIfMerged)
 				}
 				if err == nil {
 					c.CD = c.Main // the shell's directory is gone
+					if after = cfgErr; after == nil {
+						after = sandbox.Remove(sb, w.Main, w.Path)
+					}
 				} else {
 					own = ""
 				}
+			} else if r, rerr := space.RemoveWorktree(c.Host, w, false, core.BranchIfMerged); r.Removed {
+				after = rerr
 			} else {
-				_, err = space.RemoveWorktree(c.Host, w, false, core.BranchIfMerged)
+				err = rerr
 			}
 			if err != nil {
 				item.Reason = "removal refused: " + err.Error()
 				errs = append(errs, core.ShortPath(w.Path)+": "+err.Error())
 				break
+			}
+			if after != nil {
+				errs = append(errs, core.ShortPath(w.Path)+": "+after.Error())
 			}
 			item.Verdict = "removed"
 			if merged != nil { // worktrunk keeps a squash-merged branch: the merged PR says it is in

@@ -128,7 +128,17 @@ command = "npm run watch"
 name = "deploy preview"
 description = "deploy this branch to a preview environment"
 steps = ['sh ./scripts/deploy-preview.sh "$WORKTREE"']
+
+[sandbox]                # one container per space
+runtime = "apple"
+image = "ubuntu:24.04"
+cpus = 4                 # optional, like memory, env and mounts
+memory = "8G"
+env = ["GH_TOKEN"]       # passed with their values when set
+mounts = ["~/notes"]     # extra folders, at the same path
 ```
+
+With `[sandbox]`, each new space gets its own container from Apple's `container` CLI (macOS 26, Apple silicon), named `pal-<repo>-<space>` and mounting the worktree, its git data and the agent's `--allow-dir` folders: pal starts it when the space opens, stops it when the space closes and deletes it with the worktree. For now pal manages only the container's lifecycle; the space's commands still run on the host.
 
 Your own commands go in `~/.config/pal/commands/*.toml`, in the same `[[commands]]` format. A command is a list of steps: `pal list --steps` shows the built-in ones, `sh` runs a shell command and `open.app` opens a worktree in a macOS app, such as your IDE. [`examples/commands/review.toml`](examples/commands/review.toml) opens a PR in its own space with an agent reviewing it.
 

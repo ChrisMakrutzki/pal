@@ -15,6 +15,7 @@ import (
 	"github.com/ChrisMakrutzki/pal/claude"
 	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 	"github.com/ChrisMakrutzki/pal/run"
 	"github.com/ChrisMakrutzki/pal/space"
 )
@@ -182,7 +183,7 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 		return nil, fmt.Errorf("--base: only for a new branch")
 	}
 	if a := s.Str("agent"); a != "" || so.Task != "" {
-		if so.Agent, err = c.agentCommand(a, s); err != nil {
+		if so.Agent, so.AllowDirs, err = c.agentCommand(a, s); err != nil {
 			return nil, err
 		}
 	} else if s.Str("model") != "" || len(s.List("allow_dir")) > 0 {
@@ -211,29 +212,29 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 }
 
 // agentCommand is the words of the agent's command line: agent (a command such as "claude --verbose"; "" for the
-// default agent), then the step's --model and --allow-dir (resolved like a --dir target) in that agent's spelling.
-func (c *Ctx) agentCommand(agent string, s *Step) ([]string, error) {
-	words := strings.Fields(agent)
+// default agent), then the step's --model and --allow-dir (resolved like a --dir target) in that agent's spelling;
+// dirs are those --allow-dir folders, resolved.
+func (c *Ctx) agentCommand(agent string, s *Step) (words, dirs []string, err error) {
+	words = strings.Fields(agent)
 	if len(words) == 0 {
 		a, err := defaultAgent()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		words = []string{a}
 	}
-	var dirs []string
 	for _, d := range s.List("allow_dir") {
 		t, err := c.dirTarget(d)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		dirs = append(dirs, t.Key)
 	}
 	flags, err := host.AgentFlags(filepath.Base(words[0]), s.Str("model"), dirs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return append(words, flags...), nil
+	return append(words, flags...), dirs, nil
 }
 
 // dirTarget is the directory p names (~/…, absolute, or relative to where pal started) as a target.
@@ -352,13 +353,19 @@ func spaceClose(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The sandbox container stops first, open space or not: closing the space can end this process.
+	_, main, _ := core.Locate(path)
+	sb, sbErr := sandbox.Load(main, path)
+	if sbErr == nil {
+		sbErr = sandbox.Stop(sb, main, path)
+	}
 	r := space.Result{Host: c.Host.Name(), Path: path, Main: c.Main}
 	id, err := c.Host.Find(path)
 	if err != nil || id == "" {
-		return r, err
+		return r, errors.Join(sbErr, err)
 	}
 	r.SpaceID = id
-	return r, c.Host.Close(id)
+	return r, errors.Join(sbErr, c.Host.Close(id))
 }
 
 // worktreePath is the top of the checkout key names: a directory (a worktree or the main checkout, also the default
@@ -573,7 +580,7 @@ func defaultAgent() (string, error) {
 }
 
 func agentStart(c *Ctx, s *Step) (any, error) {
-	words, err := c.agentCommand(s.Str("agent"), s)
+	words, _, err := c.agentCommand(s.Str("agent"), s)
 	if err != nil {
 		return nil, err
 	}

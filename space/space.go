@@ -10,6 +10,7 @@ import (
 
 	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 type Options struct {
@@ -23,6 +24,8 @@ type Options struct {
 	NoFocus bool
 	// Base is the ref a new branch starts from instead of the default branch (see core.Resolve); "" for the default.
 	Base string
+	// AllowDirs are the agent's --allow-dir folders (absolute), which a sandbox container also mounts.
+	AllowDirs []string
 }
 
 // Result is what open and remove report, also as the JSON output of pal (for scripts and other tools).
@@ -119,6 +122,15 @@ func Open(h host.Host, dir string, t core.Target, o Options, step func(string)) 
 	if err != nil {
 		return r, err
 	}
+	if sb, err := sandbox.Load(w.Main, w.Path); err != nil || sb != nil {
+		step("starting the sandbox container")
+		if err == nil {
+			err = sandbox.Ensure(sb, w.Main, w.Path, o.AllowDirs)
+		}
+		if err != nil {
+			return r, err
+		}
+	}
 	r.SpaceID, err = h.Create(sp)
 	err = r.shown(err)
 	r.Created = err == nil
@@ -153,7 +165,8 @@ func Find(dir, key string) (core.Worktree, error) {
 
 // Remove removes the worktree for key (a branch, or a path inside the worktree) in dir's repository, then closes its
 // space. force allows a dirty worktree, mode says what happens to its branch. The worktree goes first, so a refused
-// removal (dirty) leaves the space as it was.
+// removal (dirty) leaves the space as it was. A sandbox container of the space is deleted after the worktree, before
+// the space closes.
 func Remove(h host.Host, dir, key string, force bool, mode core.BranchMode) (Result, error) {
 	w, err := Find(dir, key)
 	if err != nil {
@@ -169,15 +182,20 @@ func RemoveWorktree(h host.Host, w core.Worktree, force bool, mode core.BranchMo
 	if err != nil {
 		return r, err
 	}
+	sb, cfgErr := sandbox.Load(w.Main, w.Path) // now: the worktree, and its .pal link, are about to go
 	if err := core.Remove(w, force, mode); err != nil {
 		return r, err
 	}
 	r.Removed = true
+	err = cfgErr
+	if err == nil {
+		err = sandbox.Remove(sb, w.Main, w.Path)
+	}
 	if id != "" {
 		r.SpaceID = id
-		return r, h.Close(id)
+		return r, errors.Join(err, h.Close(id))
 	}
-	return r, nil
+	return r, err
 }
 
 // withMain prefixes a tab command with $PAL_MAIN, as run configurations get it.
