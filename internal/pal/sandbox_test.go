@@ -1,0 +1,97 @@
+package pal
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ChrisMakrutzki/pal/core"
+	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
+)
+
+const withSandbox = "[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n"
+
+// repoCtx is a context in a new repository whose .pal/config.toml is config, its TERM xterm-256color.
+func repoCtx(t *testing.T, h host.Host, config string) *Ctx {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "init", "-q")
+	os.MkdirAll(filepath.Join(dir, core.ConfigDir), 0o755)
+	os.WriteFile(filepath.Join(dir, core.ConfigDir, "config.toml"), []byte(config), 0o644)
+	t.Setenv("TERM", "")
+	c := NewCtx(h, dir)
+	c.Capture = true
+	return c
+}
+
+// inBox is the start of a command line typed to run inside c's sandbox container.
+func inBox(c *Ctx) string {
+	return "'container' 'exec' '-i' '-t' '-e' 'TERM=xterm-256color' '--workdir' '" + c.Worktree + "' '" + core.SandboxName(c.Main, c.Worktree) + "' "
+}
+
+func TestRunStartInSandbox(t *testing.T) {
+	f := &appFake{}
+	c := repoCtx(t, f, withSandbox+"[[run]]\nname = \"dev\"\ncommand = \"npm start\"\n")
+	if _, err := runStart(c, &Step{vals: Values{Named: map[string]string{"config": "dev"}}}); err != nil {
+		t.Fatal(err)
+	}
+	want := inBox(c) + `'sh' '-c' 'export PAL_MAIN='\''` + c.Main + `'\'' && cd '\''` + c.Worktree + `'\'' && npm start'`
+	if len(f.typed) != 1 || f.typed[0] != want {
+		t.Errorf("typed %q\nwant %q", f.typed, want)
+	}
+}
+
+func TestTabNewInSandbox(t *testing.T) {
+	f := &appFake{}
+	c := repoCtx(t, f, withSandbox)
+	step := func(named map[string]string) *Step { return &Step{vals: Values{Named: named}} }
+	if _, err := tabNew(c, step(map[string]string{"label": "x", "command": "npm test"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tabNew(c, step(map[string]string{"label": "x"})); err != nil {
+		t.Fatal(err)
+	}
+	want := inBox(c) + `'sh' '-c' 'export PAL_MAIN='\''` + c.Main + `'\'' && npm test'`
+	if len(f.typed) != 2 || f.typed[0] != want || f.typed[1] != "" {
+		t.Errorf("typed %q\nwant [%q \"\"]", f.typed, want)
+	}
+}
+
+// defaultAgent looks in a sandbox's image, not on PATH.
+func TestDefaultAgentInSandbox(t *testing.T) {
+	c, plain := repoCtx(t, host.None{}, withSandbox), repoCtx(t, host.None{}, "")
+	fakeAgents(t, "codex") // after git, which it takes off PATH
+	var answer string
+	var fail error
+	calls, restore := sandbox.Fake(func([]string, string) (string, error) { return answer, fail })
+	defer restore()
+
+	answer = `"pi"`
+	if a, err := defaultAgent(c.Main, c.Worktree); a != "pi" || err != nil {
+		t.Errorf("found: %q %v", a, err)
+	}
+	if len(*calls) != 1 || !strings.HasPrefix((*calls)[0], "container run --rm img sh -c for a in claude codex pi;") {
+		t.Errorf("calls %q", *calls)
+	}
+	answer = `""`
+	if _, err := defaultAgent(c.Main, c.Worktree); err == nil ||
+		err.Error() != "no agent in the sandbox image img: pal starts claude, codex, pi, none of which is on its PATH" {
+		t.Errorf("none: %v", err)
+	}
+	fail = errors.New("container run: boom")
+	if _, err := defaultAgent(c.Main, c.Worktree); err != fail {
+		t.Errorf("failing call: %v", err)
+	}
+
+	// not sandboxed: PATH, no container call
+	*calls = nil
+	if a, err := defaultAgent(plain.Main, plain.Worktree); a != "codex" || err != nil || len(*calls) != 0 {
+		t.Errorf("no sandbox: %q %v, calls %q", a, err, *calls)
+	}
+}

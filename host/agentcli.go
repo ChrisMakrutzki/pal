@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/ChrisMakrutzki/pal/host/internal/kit"
 )
 
 // KnownAgents are the agent CLIs pal can start in a tab, the first one installed being the default. Each takes its
@@ -57,6 +59,16 @@ func InstalledAgents() []string {
 		}
 	}
 	return out
+}
+
+// AgentInImage is the first of KnownAgents on the PATH of the container image (a sandbox's), "" when none is: one
+// container run of the image, which needn't be any space's container.
+func AgentInImage(image string) (string, error) {
+	script := "for a in " + strings.Join(KnownAgents, " ") +
+		`; do if command -v "$a" >/dev/null 2>&1; then printf '"%s"\n' "$a"; exit 0; fi; done; echo '""'`
+	var agent string
+	err := kit.Call(&agent, "", "container", "run", "--rm", image, "sh", "-c", script)
+	return agent, err
 }
 
 // AgentOf is the known agent a process runs, from its name and its command line (args, as ps prints it), or "".

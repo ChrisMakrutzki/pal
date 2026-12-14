@@ -82,6 +82,27 @@ func TestAgentStartSendsTheTaskOnceUp(t *testing.T) {
 	}
 }
 
+// In a sandboxed worktree the agent runs through container exec; the tab and the agent waited for stay claude.
+func TestAgentStartInSandbox(t *testing.T) {
+	defer func(p, s time.Duration) { host.StatusPoll, host.ReadySettle = p, s }(host.StatusPoll, host.ReadySettle)
+	host.StatusPoll, host.ReadySettle = time.Millisecond, time.Millisecond
+	for _, config := range []string{withSandbox, ""} {
+		f := &appFake{agent: agentFake{statuses: []string{"", "idle", "working"}, sent: map[string]string{}}}
+		c := repoCtx(t, f, config)
+		res, err := agentStart(c, &Step{vals: Values{Named: map[string]string{"agent": "claude", "model": "X", "task": "hi"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "'claude' '--model' 'X'"
+		if config != "" {
+			want = inBox(c) + want
+		}
+		if r := res.(TabResult); len(f.typed) != 1 || f.typed[0] != want || r.Tab != "claude" || f.agent.sent["b7"] != "hi" {
+			t.Errorf("%q: typed %q, sent %q, result %+v; want %q", config, f.typed, f.agent.sent, r, want)
+		}
+	}
+}
+
 // idFake is an app whose RunInTabID says the terminal the command went to.
 type idFake struct{ appFake }
 

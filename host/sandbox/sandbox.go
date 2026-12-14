@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -33,14 +32,8 @@ func Load(main, worktree string) (*core.SandboxConfig, error) {
 	return c.Sandbox, nil
 }
 
-var nonName = regexp.MustCompile(`[^a-z0-9.-]+`)
-
-// Name is the container of the space for worktree: pal-<repo>-<space>, from the base names of the main checkout and
-// the worktree, lowercased, with every run of other characters than a-z, 0-9, '.' and '-' as one '-'.
-func Name(main, worktree string) string {
-	clean := func(s string) string { return nonName.ReplaceAllString(strings.ToLower(s), "-") }
-	return "pal-" + clean(filepath.Base(main)) + "-" + clean(filepath.Base(worktree))
-}
+// Name is the container of the space for worktree (see core.SandboxName).
+func Name(main, worktree string) string { return core.SandboxName(main, worktree) }
 
 // Validate checks c before anything runs: a known runtime, an image, and extra mounts that are existing absolute
 // directories (after ~/) a --volume can name. The image and memory may not start with '-', which container would

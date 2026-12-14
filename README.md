@@ -138,7 +138,7 @@ env = ["GH_TOKEN"]       # passed with their values when set
 mounts = ["~/notes"]     # extra folders, at the same path
 ```
 
-With `[sandbox]`, each new space gets its own container from Apple's `container` CLI (macOS 26, Apple silicon), named `pal-<repo>-<space>` and mounting the worktree, its git data and the agent's `--allow-dir` folders: pal starts it when the space opens, stops it when the space closes and deletes it with the worktree. For now pal manages only the container's lifecycle; the space's commands still run on the host.
+With `[sandbox]`, each new space gets its own container from Apple's `container` CLI (macOS 26, Apple silicon), named `pal-<repo>-<space>` and mounting the worktree, its git data and the agent's `--allow-dir` folders: pal starts it when the space opens, stops it when the space closes and deletes it with the worktree. Agents, run configurations and tab commands run inside it through `container exec` (with `TERM` passed, and the default agent looked up in the image); shells stay on the host.
 
 Your own commands go in `~/.config/pal/commands/*.toml`, in the same `[[commands]]` format. A command is a list of steps: `pal list --steps` shows the built-in ones, `sh` runs a shell command and `open.app` opens a worktree in a macOS app, such as your IDE. [`examples/commands/review.toml`](examples/commands/review.toml) opens a PR in its own space with an agent reviewing it.
 

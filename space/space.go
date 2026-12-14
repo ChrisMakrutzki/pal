@@ -137,7 +137,8 @@ func Open(h host.Host, dir string, t core.Target, o Options, step func(string)) 
 	return r, err
 }
 
-// spec is the new space's layout: a shell (or the agent) first, then the repo's configured tabs.
+// spec is the new space's layout: a shell (or the agent) first, then the repo's configured tabs. In a sandboxed
+// worktree the agent and the tabs' commands run inside its container; shells stay on the host.
 func spec(w core.Worktree, o Options) (host.Spec, error) {
 	first := host.Tab{Name: "shell"}
 	switch {
@@ -155,7 +156,22 @@ func spec(w core.Worktree, o Options) (host.Spec, error) {
 	for _, t := range cfg.Tabs {
 		s.Tabs = append(s.Tabs, host.Tab{Name: t.Name, Command: withMain(w.Main, t.Command)})
 	}
-	return s, err
+	if err != nil {
+		return s, err
+	}
+	if len(s.Agent) > 0 {
+		if s.Agent, err = core.SandboxExec(w.Main, w.Path, s.Agent, true); err != nil {
+			return s, err
+		}
+	}
+	for i := range s.Tabs {
+		if s.Tabs[i].Command != "" {
+			if s.Tabs[i].Command, err = core.SandboxLine(w.Main, w.Path, s.Tabs[i].Command, true); err != nil {
+				return s, err
+			}
+		}
+	}
+	return s, nil
 }
 
 // Find is the worktree for key (a branch, or a path inside the worktree) in dir's repository.
