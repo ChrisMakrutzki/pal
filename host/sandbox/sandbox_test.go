@@ -82,6 +82,15 @@ func TestMounts(t *testing.T) {
 	if want := []string{main, tasks}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("main checkout: %q %v, want %q", got, err, want)
 	}
+
+	// a .pal a branch links elsewhere (here: home) is no mount
+	link := filepath.Join(worktree, core.ConfigDir)
+	os.Remove(link)
+	os.Symlink(home, link)
+	got, err = Mounts(&core.SandboxConfig{}, main, worktree, nil)
+	if want := []string{worktree, filepath.Join(main, ".git"), tasks}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf(".pal linked elsewhere: %q %v, want %q", got, err, want)
+	}
 }
 
 // fake answers container list with entries (id → status) and records the calls; fail makes the call with that verb
@@ -121,6 +130,9 @@ func TestValidate(t *testing.T) {
 		"relative mount": {core.SandboxConfig{Runtime: "apple", Image: "i", Mounts: []string{"rel/dir"}}, "rel/dir"},
 		"missing mount":  {core.SandboxConfig{Runtime: "apple", Image: "i", Mounts: []string{dir + "/nope"}}, dir + "/nope"},
 		"colon mount":    {core.SandboxConfig{Runtime: "apple", Image: "i", Mounts: []string{colon}}, colon},
+		"blank image":    {core.SandboxConfig{Runtime: "apple", Image: "  "}, "image"},
+		"option image":   {core.SandboxConfig{Runtime: "apple", Image: "--volume=/:/host"}, "--volume=/:/host"},
+		"option memory":  {core.SandboxConfig{Runtime: "apple", Image: "i", Memory: "--privileged"}, "--privileged"},
 	} {
 		calls := fake(t, nil, "")
 		err := Ensure(&tc.c, "/x/main", dir, nil)
@@ -177,6 +189,21 @@ func TestEnsure(t *testing.T) {
 	fake(t, nil, "run")
 	if err := Ensure(c, main, worktree, nil); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("run fails: %v", err)
+	}
+
+	// kit's error repeats the command line, and stderr may echo a value: neither shows the env values
+	const secret = "sk-sentinel-0123456789"
+	t.Setenv("PAL_TEST_SET", secret)
+	_, restore := Fake(func(cmd []string, _ string) (string, error) {
+		if cmd[1] == "run" {
+			return "", errors.New(strings.Join(cmd, " ") + ": bad token " + secret)
+		}
+		return "[]", nil
+	})
+	defer restore()
+	err := Ensure(c, main, worktree, nil)
+	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "--env PAL_TEST_SET=…") {
+		t.Errorf("run fails with an env value: %v", err)
 	}
 	if err := Ensure(nil, main, worktree, nil); err != nil {
 		t.Errorf("no sandbox: %v", err)

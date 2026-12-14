@@ -43,13 +43,19 @@ func Name(main, worktree string) string {
 }
 
 // Validate checks c before anything runs: a known runtime, an image, and extra mounts that are existing absolute
-// directories (after ~/) a --volume can name.
+// directories (after ~/) a --volume can name. The image and memory may not start with '-', which container would
+// read as an option.
 func Validate(c *core.SandboxConfig) error {
 	if err := checkRuntime(c); err != nil {
 		return err
 	}
-	if c.Image == "" {
+	switch {
+	case strings.TrimSpace(c.Image) == "":
 		return errors.New("sandbox: image is empty")
+	case strings.HasPrefix(c.Image, "-"):
+		return fmt.Errorf("sandbox: image %q starts with '-'", c.Image)
+	case strings.HasPrefix(c.Memory, "-"):
+		return fmt.Errorf("sandbox: memory %q starts with '-'", c.Memory)
 	}
 	for _, m := range c.Mounts {
 		if _, err := mount(m); err != nil {
@@ -81,7 +87,8 @@ func mount(m string) (string, error) {
 }
 
 // Mounts are the host folders the container sees, each at its own path: the worktree, the main checkout's .git (a
-// linked worktree's .git file names it by absolute path), what the worktree's .pal links to, allowDirs (the agent's
+// linked worktree's .git file names it by absolute path), the main checkout's .pal when the worktree's .pal links to
+// it (a link a branch committed to somewhere else is left out), allowDirs (the agent's
 // --allow-dir folders, absolute), the task files' folder (made, as a mount must exist) and the config's mounts. A
 // folder inside one listed before it is left out.
 func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([]string, error) {
@@ -91,7 +98,9 @@ func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([
 	}
 	link := filepath.Join(worktree, core.ConfigDir)
 	if fi, err := os.Lstat(link); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		if target, err := filepath.EvalSymlinks(link); err == nil {
+		target, err1 := filepath.EvalSymlinks(link)
+		shared, err2 := filepath.EvalSymlinks(filepath.Join(main, core.ConfigDir))
+		if err1 == nil && err2 == nil && target == shared {
 			paths = append(paths, target)
 		}
 	}
@@ -180,16 +189,34 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 	if c.Memory != "" {
 		args = append(args, "--memory", c.Memory)
 	}
+	var secrets, bare []string // old, new pairs for strings.NewReplacer: K=V first, then a value stderr may echo
 	for _, k := range c.Env {
 		if v, ok := os.LookupEnv(k); ok {
 			args = append(args, "--env", k+"="+v)
+			secrets = append(secrets, k+"="+v, k+"=…")
+			if len(v) >= 8 { // shorter ones would garble the message more than they hide
+				bare = append(bare, v, "…")
+			}
 		}
 	}
+	secrets = append(secrets, bare...)
 	for _, m := range mounts {
 		args = append(args, "--volume", m+":"+m)
 	}
 	args = append(args, c.Image, "sleep", "infinity")
-	return kit.Call(nil, "", "container", args...)
+	if err := kit.Call(nil, "", "container", args...); err != nil {
+		return redact(err, secrets)
+	}
+	return nil
+}
+
+// redact is err without the env values it names (kit's error repeats the command line), each pair of secrets an
+// old and new text: an error is printed and kept in logs.
+func redact(err error, secrets []string) error {
+	if len(secrets) == 0 {
+		return err
+	}
+	return errors.New(strings.NewReplacer(secrets...).Replace(err.Error()))
 }
 
 // Stop stops the space's container when it runs, for a space that closes.
