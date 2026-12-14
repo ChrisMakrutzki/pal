@@ -64,7 +64,7 @@ Restarting outdated Claude instances: `pal claude restart --dry-run --json` show
 
 ## Without a terminal app
 
-`HOST` is `none` in a plain terminal (`--host` overrides detection). `pal host --json` says which: `result.host` is `rex`, `herdr-app` or `none`, `result.session` the Rex session or `null`.
+`HOST` is `none` in a plain terminal (`--host` overrides detection). `pal host --json` says which: `result.host` is `rex`, `herdr-app` or `none`, `result.session` the Rex session or `null`, `result.sandbox.available` whether the `container` runtime is installed and running, `result.sandbox.configured` whether the project sets `[sandbox]`.
 
 - `run start <config>` starts detached; its result has `pid` and `log` (under `~/.local/state/pal/logs/`). Read the log to see the server come up. `pal run stop <config>` stops a config with a port; one without needs `kill <pid>`.
 - `space new` (and `switch`, `open`) returns `"cd": "<path>"` instead of a space: work there with `-C <path>` or `cd` into it.

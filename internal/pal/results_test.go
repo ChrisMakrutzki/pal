@@ -2,11 +2,15 @@ package pal
 
 import (
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 	"github.com/ChrisMakrutzki/pal/space"
 )
 
@@ -28,8 +32,8 @@ func TestResultText(t *testing.T) {
 		"run":              {RunResult{Name: "Staging", Tab: "run: Staging", Ready: true, Port: 4200}, `started Staging in tab "run: Staging", ready, port 4200`, `{"name":"Staging"`},
 		"stopped":          {RunResult{Name: "Staging"}, "", `{"name":"Staging"}`},
 		"space":            {space.Result{Host: "rex", Path: "/p/x", Branch: "feat", SpaceID: "s", Created: true}, "created rex space for /p/x (feat)", `{"host":"rex"`},
-		"host":             {HostResult{Host: "rex", Session: ptr("s1")}, "rex (session s1)", `{"host":"rex","session":"s1"}`},
-		"no host":          {HostResult{Host: "none"}, "none", `{"host":"none","session":null}`},
+		"host":             {HostResult{Host: "rex", Session: ptr("s1"), Sandbox: SandboxSupport{Available: true, Configured: true}}, "rex (session s1)", `{"host":"rex","session":"s1","sandbox":{"available":true,"configured":true}}`},
+		"no host":          {HostResult{Host: "none"}, "none", `{"host":"none","session":null,"sandbox":{"available":false,"configured":false}}`},
 		"removed":          {space.Result{Path: "/p/x", Removed: true, SpaceID: "s"}, "removed /p/x and closed its space", `{"host":""`},
 		"agent tab":        {TabResult{Tab: "claude", ID: "b9"}, `running in tab "claude" (id b9)`, `{"tab":"claude","id":"b9"}`},
 		"agent tab, no id": {TabResult{Tab: "claude"}, `running in tab "claude"`, `{"tab":"claude"}`},
@@ -95,19 +99,57 @@ func TestCheckReservedAndStepOptions(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-// pal host reports the host it runs with; its session is null, not left out, when there is none.
-func TestHostCommand(t *testing.T) {
+// runHost runs the host builtin in dir and returns its last report.
+func runHost(t *testing.T, dir string) StepReport {
+	t.Helper()
 	i := slices.IndexFunc(Builtins(), func(c Command) bool { return c.Name == "host" })
 	if i < 0 {
 		t.Fatal("no host builtin")
 	}
 	cmd := Builtins()[i]
-	rs, err := Run(NewCtx(host.None{}, t.TempDir()), &cmd, Values{}, nopReporter{})
+	rs, err := Run(NewCtx(host.None{}, dir), &cmd, Values{}, nopReporter{})
 	if err != nil || len(rs) == 0 {
 		t.Fatalf("run: %+v, %v", rs, err)
 	}
-	last := rs[len(rs)-1]
-	if b, _ := json.Marshal(last.Result); string(b) != `{"host":"none","session":null}` || last.Text != "none" || !last.Shows {
+	return rs[len(rs)-1]
+}
+
+// pal host reports the host it runs with; its session is null, not left out, when there is none, and sandbox is
+// there when false. A missing container runtime is no error.
+func TestHostCommand(t *testing.T) {
+	calls, restore := sandbox.Fake(func([]string, string) (string, error) { return "", errors.New("container: not found") })
+	defer restore()
+	last := runHost(t, t.TempDir())
+	if b, _ := json.Marshal(last.Result); string(b) != `{"host":"none","session":null,"sandbox":{"available":false,"configured":false}}` || last.Text != "none" || !last.Shows {
 		t.Errorf("result %s, text %q, shows %v", b, last.Text, last.Shows)
+	}
+	if !slices.Equal(*calls, []string{"container system status"}) {
+		t.Errorf("calls %q", *calls)
+	}
+}
+
+// pal host says the project sets a sandbox when its config has a [sandbox] table, valid or not; a config that
+// can't be read sets none.
+func TestHostCommandSandbox(t *testing.T) {
+	_, restore := sandbox.Fake(func([]string, string) (string, error) { return "", nil })
+	defer restore()
+	for config, want := range map[string]string{
+		"[sandbox]\nruntime = \"apple\"\nimage = \"ubuntu:24.04\"\n": `{"available":true,"configured":true}`,
+		"[sandbox]\n":             `{"available":true,"configured":true}`,
+		"issues_repo = \"o/r\"\n": `{"available":true,"configured":false}`,
+		"[sandbox]\nruntime = \n": `{"available":true,"configured":false}`,
+	} {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, ".pal"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".pal", "config.toml"), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		last := runHost(t, dir)
+		b, _ := json.Marshal(last.Result.(HostResult).Sandbox)
+		if string(b) != want || last.Text != "none" {
+			t.Errorf("%q: sandbox %s, text %q, want %s", config, b, last.Text, want)
+		}
 	}
 }
