@@ -183,7 +183,8 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 		return nil, fmt.Errorf("--base: only for a new branch")
 	}
 	if a := s.Str("agent"); a != "" || so.Task != "" {
-		if so.Agent, so.AllowDirs, err = c.agentCommand(a, s); err != nil {
+		// the main checkout's config picks the default agent: the new worktree and its container may not exist yet
+		if so.Agent, so.AllowDirs, err = c.agentCommand(a, c.Main, s); err != nil {
 			return nil, err
 		}
 	} else if s.Str("model") != "" || len(s.List("allow_dir")) > 0 {
@@ -212,12 +213,12 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 }
 
 // agentCommand is the words of the agent's command line: agent (a command such as "claude --verbose"; "" for the
-// default agent), then the step's --model and --allow-dir (resolved like a --dir target) in that agent's spelling;
-// dirs are those --allow-dir folders, resolved.
-func (c *Ctx) agentCommand(agent string, s *Step) (words, dirs []string, err error) {
+// default agent, as worktree's config decides), then the step's --model and --allow-dir (resolved like a --dir
+// target) in that agent's spelling; dirs are those --allow-dir folders, resolved.
+func (c *Ctx) agentCommand(agent, worktree string, s *Step) (words, dirs []string, err error) {
 	words = strings.Fields(agent)
 	if len(words) == 0 {
-		a, err := defaultAgent()
+		a, err := defaultAgent(c.Main, worktree)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -561,18 +562,35 @@ func runList(c *Ctx, s *Step) (any, error) {
 
 func tabNew(c *Ctx, s *Step) (any, error) {
 	command := ""
-	if s.Str("command") != "" {
-		command = core.MainExports(c.Main) + " && " + s.Str("command")
-	}
 	t := c.terminals()
+	if s.Str("command") != "" {
+		var err error
+		command, err = core.SandboxLine(c.Main, c.Worktree, core.MainExports(c.Main)+" && "+s.Str("command"), run.HasTTY(t))
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := t.RunInTab(s.Str("label"), c.Worktree, command, false); err != nil {
 		return nil, err
 	}
 	return tabResult(t, s.Str("label")), nil
 }
 
-// defaultAgent is the agent a task without --agent goes to: the first of host.KnownAgents that is installed.
-func defaultAgent() (string, error) {
+// defaultAgent is the agent a task without --agent goes to: the first of host.KnownAgents that is installed, in the
+// sandbox image when worktree's config (its own, else main's) has [sandbox], else on PATH.
+func defaultAgent(main, worktree string) (string, error) {
+	sb, err := sandbox.Load(main, worktree)
+	if err != nil {
+		return "", err
+	}
+	if sb != nil {
+		a, err := host.AgentInImage(sb.Image)
+		if err == nil && a == "" {
+			err = fmt.Errorf("no agent in the sandbox image %s: pal starts %s, none of which is on its PATH",
+				sb.Image, strings.Join(host.KnownAgents, ", "))
+		}
+		return a, err
+	}
 	if a := host.InstalledAgents(); len(a) > 0 {
 		return a[0], nil
 	}
@@ -580,7 +598,7 @@ func defaultAgent() (string, error) {
 }
 
 func agentStart(c *Ctx, s *Step) (any, error) {
-	words, _, err := c.agentCommand(s.Str("agent"), s)
+	words, _, err := c.agentCommand(s.Str("agent"), c.Worktree, s)
 	if err != nil {
 		return nil, err
 	}
@@ -588,12 +606,12 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 	if label == "" {
 		label = filepath.Base(words[0])
 	}
-	var quoted []string
-	for _, w := range words {
-		quoted = append(quoted, core.ShellQuote(w))
-	}
-	command := strings.Join(quoted, " ")
 	t := host.TerminalsAt(c.Host, c.Worktree, c.Interactive) // the worktree's space, else the one pal runs in
+	argv, err := core.SandboxExec(c.Main, c.Worktree, words, run.HasTTY(t))
+	if err != nil {
+		return nil, err
+	}
+	command := core.ShellJoin(argv)
 	task := s.Str("task")
 	var a host.Agents
 	if task != "" {

@@ -90,6 +90,17 @@ type Terminals interface {
 	Read(label, dir string, lines int) (string, error)
 }
 
+// Headless is terminals that may run a command detached, without a terminal and so without a TTY.
+type Headless interface {
+	Headless() bool
+}
+
+// HasTTY reports whether what t runs has a terminal: all but Headless terminals that say they run detached.
+func HasTTY(t Terminals) bool {
+	h, ok := t.(Headless)
+	return !ok || !h.Headless()
+}
+
 // WorktreeRoot is the top of the worktree containing dir.
 func WorktreeRoot(dir string) string {
 	if out, err := core.Run(dir, "git", "rev-parse", "--show-toplevel"); err == nil {
@@ -266,17 +277,20 @@ func interrupt(t Terminals, pids []int) error {
 	return nil
 }
 
-// Start runs c in its tab, in worktree dir, after freeing its port. A configuration with a port is a server: its tab
-// closes when it stops. The tab shows the port: a port_file written by an earlier run holds the port the command
-// keeps; without one, Start waits up to portWait for the command to write it.
+// Start runs c in its tab, in worktree dir (inside its container when it is sandboxed), after freeing its port. A
+// configuration with a port is a server: its tab closes when it stops. The tab shows the port: a port_file written by
+// an earlier run holds the port the command keeps; without one, Start waits up to portWait for the command to write it.
 func Start(t Terminals, c Config, dir string) error {
 	if err := Stop(t, c, dir); err != nil {
 		return err
 	}
 	port := PortIn(c, dir)
 	main := core.ProjectRoot(dir)
-	if err := t.RunInTab(TabLabel(c), dir,
-		core.MainExports(main)+" && cd "+core.ShellQuote(dir)+" && "+c.Command, HasPort(c)); err != nil {
+	line, err := core.SandboxLine(main, dir, core.MainExports(main)+" && cd "+core.ShellQuote(dir)+" && "+c.Command, HasTTY(t))
+	if err != nil {
+		return err
+	}
+	if err := t.RunInTab(TabLabel(c), dir, line, HasPort(c)); err != nil {
 		return err
 	}
 	if _, ok := t.(Relabeler); ok && port == 0 && c.PortFile != "" {

@@ -1,6 +1,8 @@
 package space
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ChrisMakrutzki/pal/core"
@@ -24,5 +26,33 @@ func TestSpecFirstTab(t *testing.T) {
 		if s.Tabs[0].Name != c.name || s.Tabs[0].Command != c.cmd {
 			t.Errorf("%+v: got %+v", c.o, s.Tabs[0])
 		}
+	}
+}
+
+// In a sandboxed worktree the agent and the tabs' commands run through container exec; shells stay on the host.
+func TestSpecSandboxed(t *testing.T) {
+	f := setup(t, withSandbox+"[[tabs]]\nname = \"test\"\ncommand = \"npm test\"\n[[tabs]]\nname = \"sh\"\n", "", "")
+	t.Setenv("TERM", "xterm-256color")
+	s, err := spec(f.w, Options{Agent: []string{"claude", "--model", "X"}, Task: "do it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := []string{"container", "exec", "-i", "-t", "-e", "TERM=xterm-256color", "--workdir", f.worktree, "pal-repo-repo.feat"}
+	if want := append(box, "claude", "--model", "X"); !reflect.DeepEqual(s.Agent, want) {
+		t.Errorf("Agent = %q, want %q", s.Agent, want)
+	}
+	wantTest := core.ShellJoin(append(box, "sh", "-c", core.MainExports(f.main)+" && npm test"))
+	if len(s.Tabs) != 3 || s.Tabs[0].Name != "claude" || s.Tabs[0].Command != "" || s.Tabs[1].Command != wantTest || s.Tabs[2].Command != "" {
+		t.Errorf("Tabs = %q, want claude, then test running %q, then a shell", s.Tabs, wantTest)
+	}
+	cmd, err := s.FirstCommand()
+	if prefix := strings.Join(box, " ") + ` claude --model X "$(cat `; err != nil || !strings.HasPrefix(cmd, prefix) || !strings.HasSuffix(cmd, `.md)"`) {
+		t.Errorf("FirstCommand = %q, %v; want %s<task file>)\"", cmd, err, prefix)
+	}
+
+	// a --command first tab is wrapped too
+	s, err = spec(f.w, Options{Command: "board --watch"})
+	if want := core.ShellJoin(append(box, "sh", "-c", "board --watch")); err != nil || s.Tabs[0].Name != "board" || s.Tabs[0].Command != want {
+		t.Errorf("command tab = %+v, %v; want %q", s.Tabs[0], err, want)
 	}
 }
