@@ -18,13 +18,13 @@ type Agents interface {
 
 // WaitAgent waits until the agent at id stops working, up to timeout, and returns its status then; shell counts as
 // working (claude resumes on its own when its background shells or monitors end), so a wait that ends well never
-// returns it. It returns as soon as the agent is blocked (on a permission prompt or other question): that needs the user, not more waiting.
-// afterStart waits for the turn that is starting (a message just sent) instead of taking the agent as it is now: it
-// first gives a turn up to 20 seconds (or timeout, if shorter) to show, as working, blocked or any other status than
-// the one read first (a turn that ran between two reads), and fails when none does, so "never started" doesn't read
-// as "done". throughPrompts keeps waiting while the agent is blocked as well, for the user to answer the prompt, and
-// returns the first status that is neither working nor blocked. neededYou reports whether any status read during the
-// wait was blocked.
+// returns it. It returns as soon as the agent is blocked (on a permission prompt or other question): that needs the
+// user, not more waiting. afterStart waits for the turn that is starting (a message just sent) instead of taking the
+// agent as it is now: it first gives a turn up to 20 seconds (or timeout, if shorter) to show, as working, shell,
+// blocked or any other status than the one read first (a turn that ran between two reads), and fails when none does, so
+// "never started" doesn't read as "done". throughPrompts keeps waiting while the agent is blocked as well, for the user
+// to answer the prompt, and returns the first status that is not working, shell or blocked. neededYou reports whether
+// any status read during the wait was blocked.
 func WaitAgent(a Agents, id string, afterStart, throughPrompts bool, timeout time.Duration) (status string, neededYou bool, err error) {
 	deadline := time.Now().Add(timeout)
 	read := func() (string, error) {
