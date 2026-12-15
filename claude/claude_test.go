@@ -211,3 +211,32 @@ func TestRestartSandboxedInAnotherWorktree(t *testing.T) {
 		t.Errorf("calls %q, want none: nothing is stopped", *calls)
 	}
 }
+
+// On the host the restart line quotes claude's arguments, so the session id is one literal word, and leaves claude
+// itself bare, so the user's alias for it still applies.
+func TestRestartLineHostQuoted(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	if err := os.MkdirAll(filepath.Join(dir, "projects", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"sid", "a b;$(x)'c"} {
+		if err := os.WriteFile(filepath.Join(dir, "projects", "x", id+".jsonl"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if line, err := restartLine(Instance{PID: 1, SessionID: "sid"}); err != nil || line != "claude '--resume' 'sid'" {
+		t.Errorf("sid: %q %v", line, err)
+	}
+	id := "a b;$(x)'c"
+	line, err := restartLine(Instance{PID: 1, SessionID: id})
+	if want := "claude " + core.ShellJoin([]string{"--resume", id}); err != nil || line != want {
+		t.Errorf("%s:\n got %q %v\nwant %q", id, line, err, want)
+	}
+	if args := strings.TrimPrefix(line, "claude "); args == "--resume "+id {
+		t.Errorf("arguments unquoted: %q", args)
+	}
+	if line, err := restartLine(Instance{PID: 1, SessionID: "none"}); err != nil || line != "claude" {
+		t.Errorf("no transcript: %q %v", line, err)
+	}
+}
