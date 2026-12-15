@@ -48,11 +48,11 @@ type pr struct {
 
 // classify says whether w can go without losing anything, and why (not). Safe is clean, nothing that only exists
 // here, and merged: contained in origin's default branch, or the head of a merged PR (a squash merge).
-func classify(c *Ctx, w core.Worktree, def string, prs map[string]pr, busy map[string]bool) (safe bool, reason string, merged *pr) {
+func classify(c *Ctx, w core.Worktree, def string, prs map[string]pr, busy map[string]string) (safe bool, reason string, merged *pr) {
 	run := func(args ...string) (string, error) { return core.Run(w.Path, "git", args...) }
 	switch {
-	case busy[w.Path]:
-		return false, "an agent is working in it", nil
+	case busy[w.Path] != "":
+		return false, busy[w.Path], nil
 	case w.Branch == "":
 		return false, "detached HEAD", nil
 	}
@@ -167,8 +167,11 @@ func isAncestor(dir, a, b string) bool {
 // busyAgents are the worktrees (and anything under them) with a claude at work in them: a busy record in the host's
 // Claude config dir whose process is alive, and for a sandboxed worktree a busy record in its sandbox's whose process
 // is alive in the container (asked through container exec, only for busy records; a stopped container has none).
-func busyAgents(main string, paths []string) map[string]bool {
-	out := map[string]bool{}
+// Each maps to why it must be kept. A worktree whose sandbox config can't be read is kept too, with the config error:
+// whether a sandboxed claude works in it is unknown.
+func busyAgents(main string, paths []string) map[string]string {
+	const working = "an agent is working in it"
+	out := map[string]string{}
 	host, _ := filepath.Glob(filepath.Join(core.ClaudeDir(), "sessions", "*.json"))
 	for _, s := range busyRecords(host, os.ReadFile) {
 		if syscall.Kill(s.PID, 0) != nil {
@@ -176,18 +179,25 @@ func busyAgents(main string, paths []string) map[string]bool {
 		}
 		for _, p := range paths {
 			if under(s.Cwd, p) {
-				out[p] = true
+				out[p] = working
 			}
 		}
 	}
 	for _, p := range paths {
-		if c, _ := sandbox.Load(main, p); c == nil {
+		c, err := sandbox.Load(main, p)
+		if err != nil {
+			if out[p] == "" {
+				out[p] = oneLine(err)
+			}
+			continue
+		}
+		if c == nil {
 			continue
 		}
 		name := sandbox.Name(main, p)
 		for _, s := range busyRecords(sandbox.Sessions(name), sandbox.ReadRecord) {
 			if under(s.Cwd, p) && sandbox.Alive(name, s.PID) {
-				out[p] = true
+				out[p] = working
 			}
 		}
 	}
