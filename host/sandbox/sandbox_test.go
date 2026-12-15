@@ -113,6 +113,10 @@ func TestMounts(t *testing.T) {
 	if err := os.Mkdir(comma, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		allow  []string
 		mounts []string
@@ -122,6 +126,9 @@ func TestMounts(t *testing.T) {
 		"mount .pal":        {mounts: []string{pal}, want: "inside"},
 		"comma allow-dir":   {allow: []string{comma}, want: comma},
 		"comma mount":       {mounts: []string{comma}, want: comma},
+		// the link shows the main checkout's .git at alias/main/.git, where the read-only mount doesn't reach
+		"symlinked allow-dir": {allow: []string{alias}, want: filepath.Join(alias, "main", ".git")},
+		"allow-dir via link":  {allow: []string{filepath.Join(alias, "main", ".git", "hooks")}, want: "inside"},
 	} {
 		_, err := Mounts(&core.SandboxConfig{Mounts: tc.mounts}, main, worktree, tc.allow)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -180,6 +187,26 @@ func TestMounts(t *testing.T) {
 	}
 	if _, err := Mounts(&core.SandboxConfig{}, main, main, nil); err == nil || !strings.Contains(err.Error(), pal) {
 		t.Errorf("linked .pal in the main checkout: %v", err)
+	}
+	// so is a link that leads nowhere: the container could point it at a folder of its own
+	os.Remove(pal)
+	if err := os.Symlink(filepath.Join(root, "nowhere"), pal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Mounts(&core.SandboxConfig{}, main, main, nil); err == nil || !strings.Contains(err.Error(), pal) {
+		t.Errorf("dangling .pal link in the main checkout: %v", err)
+	}
+}
+
+// On a case-insensitive file system, .GIT is the main checkout's .git under another name.
+func TestMountsCase(t *testing.T) {
+	_, main, worktree := repo(t)
+	upper := filepath.Join(main, ".GIT", "hooks")
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("case-sensitive file system")
+	}
+	if _, err := Mounts(&core.SandboxConfig{}, main, worktree, []string{upper}); err == nil || !strings.Contains(err.Error(), "inside") {
+		t.Errorf("allow-dir .GIT/hooks: %v", err)
 	}
 }
 
