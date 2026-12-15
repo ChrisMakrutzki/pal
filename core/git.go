@@ -5,13 +5,16 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/BurntSushi/toml"
 )
@@ -131,7 +134,7 @@ func slug(s string, max int) string {
 	return s
 }
 
-// ConfigDir is the per-project folder, untracked, in the main checkout; each worktree links to it.
+// ConfigDir is the per-project folder, untracked, in the main checkout; each worktree pal makes links to it.
 const ConfigDir = ".pal"
 
 // Config is <main checkout>/.pal/config.toml:
@@ -181,29 +184,99 @@ type RunConfig struct {
 	PortFile string `toml:"port_file" json:"port_file,omitempty"`
 }
 
-// ConfigPath is the config file for dir: its worktree's own, when there is one, else the main checkout's. "" when
-// neither exists.
-func ConfigPath(dir string) string {
+// ConfigPath is the config file for dir (see ConfigFile); "" when there is none.
+func ConfigPath(dir string) (string, error) {
 	worktree, main, _ := Locate(dir)
 	return ConfigFile(worktree, main)
 }
 
-// ConfigFile is ConfigPath for a worktree and its main checkout that are already known.
-func ConfigFile(worktree, main string) string {
-	for _, r := range []string{worktree, main} {
-		f := filepath.Join(r, ConfigDir, "config.toml")
-		if _, err := os.Stat(f); err == nil {
-			return f
-		}
+// ConfigFile is ConfigPath for a worktree and its main checkout that are already known: the main checkout's
+// .pal/config.toml, "" when it has none. A worktree with its own .pal (see OwnPal) is refused when the main
+// checkout's config has [sandbox], as a container could have planted it; otherwise the worktree's own config.toml
+// comes first, as long as it has no [sandbox], which is read only from the main checkout. A config that can't be
+// read is an error: it may hold [sandbox].
+func ConfigFile(worktree, main string) (string, error) {
+	mf, mc, err := mainConfig(main)
+	if err != nil || !OwnPal(main, worktree) {
+		return mf, err
 	}
-	return ""
+	if mc.Sandbox != nil {
+		return "", fmt.Errorf("%s is not a link to %s: in a sandboxed project pal reads its config only from the main checkout; remove it and reopen the space",
+			ShortPath(filepath.Join(worktree, ConfigDir)), ShortPath(filepath.Join(main, ConfigDir)))
+	}
+	if own, err := ownConfig(worktree); own != "" || err != nil {
+		return own, err
+	}
+	return mf, nil
+}
+
+// mainConfig is the main checkout's .pal/config.toml and what it holds; "" and an empty config when there is none.
+func mainConfig(main string) (string, Config, error) {
+	f := filepath.Join(main, ConfigDir, "config.toml")
+	if _, err := os.Stat(f); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return "", Config{}, nil
+	}
+	c, err := ReadConfig(f)
+	if err != nil {
+		return "", Config{}, err
+	}
+	return f, c, nil
+}
+
+// ownConfig is the .pal/config.toml of worktree's own .pal, "" when there is none. One with [sandbox], or one that
+// can't be read, is an error: [sandbox] is read only from the main checkout.
+func ownConfig(worktree string) (string, error) {
+	f := filepath.Join(worktree, ConfigDir, "config.toml")
+	if _, err := os.Stat(f); err != nil {
+		return "", nil
+	}
+	c, err := ReadConfig(f)
+	if err == nil && c.Sandbox != nil {
+		err = fmt.Errorf("%s: [sandbox] is read only from the main checkout's .pal/config.toml", ShortPath(f))
+	}
+	if err != nil {
+		return "", err
+	}
+	return f, nil
+}
+
+// PalLinked reports whether worktree's .pal is a symlink that resolves to where the main checkout's .pal does.
+func PalLinked(main, worktree string) bool {
+	link := filepath.Join(worktree, ConfigDir)
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	target, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		return false
+	}
+	shared, err := filepath.EvalSymlinks(filepath.Join(main, ConfigDir))
+	return err == nil && target == shared
+}
+
+// OwnPal reports whether worktree, not the main checkout, has a .pal that is not the link to the main checkout's
+// that pal makes: a folder, a file, a link elsewhere or a dangling one.
+func OwnPal(main, worktree string) bool {
+	if filepath.Clean(worktree) == filepath.Clean(main) {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(worktree, ConfigDir)); err != nil {
+		return false
+	}
+	return !PalLinked(main, worktree)
 }
 
 // MainExports is the shell prefix that gives a command the main checkout as $PAL_MAIN.
 func MainExports(main string) string { return "export PAL_MAIN=" + ShellQuote(main) }
 
-// LoadConfig reads dir's config; a missing one is empty.
-func LoadConfig(dir string) (Config, error) { return ReadConfig(ConfigPath(dir)) }
+// LoadConfig reads dir's config (see ConfigFile); a missing one is empty, and so is one ConfigFile refuses.
+func LoadConfig(dir string) (Config, error) {
+	f, err := ConfigPath(dir)
+	if err != nil {
+		return Config{}, err
+	}
+	return ReadConfig(f)
+}
 
 // ReadConfig reads the config file f; "" (none) is empty.
 func ReadConfig(f string) (Config, error) {

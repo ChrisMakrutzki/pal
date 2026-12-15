@@ -256,7 +256,9 @@ func TestBusyAgentsUnreadableConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(main, core.ConfigDir, "config.toml"), "[sandbox\n")
+	// the broken config is the worktree's own: a main checkout's that can't be read keeps every worktree
+	write(filepath.Join(main, core.ConfigDir, "config.toml"), "")
+	write(filepath.Join(wt, core.ConfigDir, "config.toml"), "[sandbox\n")
 	write(filepath.Join(own, core.ConfigDir, "config.toml"), "")
 	calls, restore := sandbox.Fake(func([]string, string) (string, error) { return "", nil })
 	defer restore()

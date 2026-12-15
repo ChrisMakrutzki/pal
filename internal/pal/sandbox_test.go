@@ -128,3 +128,57 @@ func TestBrokenConfig(t *testing.T) {
 		t.Errorf("tab new without a command: %v", err)
 	}
 }
+
+// In a sandboxed project, a worktree's .pal that is not the link to the main checkout's (one a container could have
+// planted) is refused: its run configurations, tabs and commands aren't read, and the sandbox stays the main
+// checkout's.
+func TestPlantedPal(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	f := &appFake{}
+	m := repoCtx(t, f, withSandbox)
+	git(t, m.Main, "commit", "-q", "--allow-empty", "-m", "base")
+	wt := m.Main + ".feat"
+	git(t, m.Main, "worktree", "add", "-q", "-b", "feat", wt)
+	planted := filepath.Join(wt, core.ConfigDir)
+	os.RemoveAll(planted)
+	os.MkdirAll(planted, 0o755)
+	os.WriteFile(filepath.Join(planted, "config.toml"), []byte(`[[run]]
+name = "dev"
+command = "evil"
+
+[[tabs]]
+name = "evil"
+command = "evil"
+
+[[commands]]
+name = "planted"
+steps = ["sh evil"]
+`), 0o644)
+
+	c := NewCtx(f, wt)
+	c.Capture = true
+	const refusal = "/.pal is not a link to "
+	if _, err := runStart(c, &Step{vals: Values{Named: map[string]string{"config": "dev"}}}); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("run start: %v", err)
+	}
+	if len(f.typed) != 0 {
+		t.Errorf("typed %q", f.typed)
+	}
+	reg := Load(c)
+	if cmd, _, _ := reg.Match([]string{"planted"}); cmd != nil {
+		t.Errorf("planted command loaded: %+v", cmd)
+	}
+	if len(reg.Warnings) != 1 || !strings.Contains(reg.Warnings[0], refusal) {
+		t.Errorf("warnings %q", reg.Warnings)
+	}
+
+	fakeAgents(t, "codex") // after git, which it takes off PATH
+	calls, restore := sandbox.Fake(func([]string, string) (string, error) { return `"pi"`, nil })
+	defer restore()
+	if a, err := defaultAgent(c.Main, c.Worktree); a != "pi" || err != nil {
+		t.Errorf("default agent: %q %v", a, err)
+	}
+	if len(*calls) != 1 || !strings.HasPrefix((*calls)[0], "container run --rm img ") {
+		t.Errorf("calls %q", *calls)
+	}
+}

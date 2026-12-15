@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -68,14 +69,87 @@ func TestConfigPathOnlyPal(t *testing.T) {
 	legacy := filepath.Join(dir, ".wtspace", "config.toml")
 	os.MkdirAll(filepath.Dir(legacy), 0o755)
 	os.WriteFile(legacy, []byte("issues_repo = \"a/old\"\n"), 0o644)
-	if got := ConfigPath(dir); got != "" {
-		t.Fatalf(".wtspace is no longer read: %q", got)
+	if got, err := ConfigPath(dir); got != "" || err != nil {
+		t.Fatalf(".wtspace is no longer read: %q %v", got, err)
 	}
 	current := filepath.Join(dir, ConfigDir, "config.toml")
 	os.MkdirAll(filepath.Dir(current), 0o755)
 	os.WriteFile(current, []byte("issues_repo = \"a/new\"\n"), 0o644)
 	if c, err := LoadConfig(dir); err != nil || c.IssuesRepo != "a/new" {
 		t.Errorf("LoadConfig: %+v %v", c, err)
+	}
+}
+
+// A worktree's own .pal is read only when the main checkout's config has no [sandbox], and never for [sandbox].
+func TestConfigFileWorktree(t *testing.T) {
+	const sandboxed = "[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n"
+	write := func(f, s string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type setup func(main, wt string)
+	mainCfg := func(cfg string) setup {
+		return func(main, _ string) { write(filepath.Join(main, ConfigDir, "config.toml"), cfg) }
+	}
+	ownCfg := func(cfg string) setup {
+		return func(_, wt string) { write(filepath.Join(wt, ConfigDir, "config.toml"), cfg) }
+	}
+	linkTo := func(target func(main string) string) setup {
+		return func(main, wt string) {
+			if err := os.Symlink(target(main), filepath.Join(wt, ConfigDir)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	shared := linkTo(func(main string) string { return filepath.Join(main, ConfigDir) })
+	elsewhere := func(main, wt string) {
+		other := filepath.Join(filepath.Dir(wt), "other")
+		write(filepath.Join(other, "config.toml"), "issues_repo = \"o/r\"\n")
+		linkTo(func(string) string { return other })(main, wt)
+	}
+	for _, tc := range []struct {
+		name  string
+		setup []setup
+		want  string // "main", "worktree" or "" for no file
+		err   string // part of the error; "" for none
+	}{
+		{"sandboxed, linked", []setup{mainCfg(sandboxed), shared}, "main", ""},
+		{"sandboxed, no .pal", []setup{mainCfg(sandboxed)}, "main", ""},
+		{"sandboxed, own dir", []setup{mainCfg(sandboxed), ownCfg("issues_repo = \"o/r\"\n")}, "", "/.pal is not a link to "},
+		{"sandboxed, link elsewhere", []setup{mainCfg(sandboxed), elsewhere}, "", "/.pal is not a link to "},
+		{"not sandboxed, own config", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownCfg("issues_repo = \"o/r\"\n")}, "worktree", ""},
+		{"no main config, own config", []setup{ownCfg("issues_repo = \"o/r\"\n")}, "worktree", ""},
+		{"own .pal without config", []setup{mainCfg("issues_repo = \"a/b\"\n"), func(_, wt string) { os.Mkdir(filepath.Join(wt, ConfigDir), 0o755) }}, "main", ""},
+		{"not sandboxed, own [sandbox]", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownCfg(sandboxed)}, "", "[sandbox] is read only from the main checkout"},
+		{"not sandboxed, own broken", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownCfg("not = = toml\n")}, "", "config.toml"},
+		{"main broken", []setup{mainCfg("not = = toml\n"), ownCfg("issues_repo = \"o/r\"\n")}, "", "config.toml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			main, wt := filepath.Join(dir, "main"), filepath.Join(dir, "wt")
+			os.Mkdir(main, 0o755)
+			os.Mkdir(wt, 0o755)
+			for _, s := range tc.setup {
+				s(main, wt)
+			}
+			got, err := ConfigFile(wt, main)
+			want := map[string]string{"main": filepath.Join(main, ConfigDir, "config.toml"),
+				"worktree": filepath.Join(wt, ConfigDir, "config.toml")}[tc.want]
+			if tc.err == "" && (err != nil || got != want) {
+				t.Errorf("got %q %v, want %q", got, err, want)
+			}
+			if tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err) || got != "") {
+				t.Errorf("got %q %v, want an error with %q", got, err, tc.err)
+			}
+			if strings.Contains(tc.err, ".pal is not a link") && !strings.Contains(err.Error(), ShortPath(filepath.Join(wt, ConfigDir))) {
+				t.Errorf("error doesn't name the worktree's .pal: %v", err)
+			}
+		})
 	}
 }
 

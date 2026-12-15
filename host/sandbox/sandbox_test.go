@@ -249,6 +249,46 @@ func TestMountsCase(t *testing.T) {
 	}
 }
 
+// A main checkout without .pal gets an empty one, mounted read-only, so the container can't make one; a .pal that is a
+// file is an error, as the container could replace it with a folder.
+func TestMountsMissingPal(t *testing.T) {
+	root, main, worktree := repo(t)
+	gitDir, pal := filepath.Join(main, ".git"), filepath.Join(main, core.ConfigDir)
+	empty := func(what string) {
+		t.Helper()
+		if entries, err := os.ReadDir(pal); err != nil || len(entries) != 0 {
+			t.Errorf("%s: .pal %v %v, want an empty folder", what, entries, err)
+		}
+	}
+
+	os.Remove(pal)
+	got, err := Mounts(&core.SandboxConfig{}, main, main, nil)
+	if want := []Mount{rw(main), ro(gitDir), ro(pal)}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("main checkout: %v %v, want %v", got, err, want)
+	}
+	empty("main checkout")
+
+	os.Remove(pal)
+	got, err = Mounts(&core.SandboxConfig{}, main, worktree, []string{root})
+	want := []Mount{rw(worktree), rw(root), ro(gitDir), ro(pal), rw(filepath.Join(gitDir, "objects")), rw(filepath.Join(gitDir, "refs")),
+		rw(filepath.Join(gitDir, "logs")), rw(filepath.Join(gitDir, "worktrees", "main.feat"))}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("allow-dir root: %v %v, want %v", got, err, want)
+	}
+	empty("allow-dir root")
+
+	os.Remove(pal)
+	if err := os.WriteFile(pal, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Mounts(&core.SandboxConfig{}, main, main, nil); err == nil || !strings.Contains(err.Error(), pal) {
+		t.Errorf(".pal a file in the main checkout: %v", err)
+	}
+	if _, err := Mounts(&core.SandboxConfig{}, main, worktree, []string{root}); err == nil || !strings.Contains(err.Error(), pal) {
+		t.Errorf(".pal a file, allow-dir root: %v", err)
+	}
+}
+
 // fake answers container list with entries (id → status) and records the calls; fail makes the call with that verb
 // fail.
 func fake(t *testing.T, entries map[string]string, fail string) *[]string {

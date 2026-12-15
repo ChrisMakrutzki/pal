@@ -14,7 +14,7 @@ type HostResult struct {
 }
 
 // SandboxSupport is whether the container runtime is installed and running (Available) and whether the project's
-// config has a [sandbox] table (Configured; a config that can't be read has none).
+// config (the main checkout's) has a [sandbox] table (Configured; a config that can't be read has none).
 type SandboxSupport struct {
 	Available  bool `json:"available"`
 	Configured bool `json:"configured"`
@@ -25,7 +25,8 @@ func hostOf(c *Ctx) HostResult {
 	if s := host.SessionOf(c.Host); s != "" {
 		r.Session = &s
 	}
-	r.Sandbox = SandboxSupport{Available: sandbox.Available(), Configured: c.configErr == nil && c.config.Sandbox != nil}
+	sb, err := sandbox.Load(c.Main, c.Worktree)
+	r.Sandbox = SandboxSupport{Available: sandbox.Available(), Configured: err == nil && sb != nil}
 	return r
 }
 

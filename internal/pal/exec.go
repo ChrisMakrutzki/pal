@@ -29,7 +29,7 @@ type Ctx struct {
 	Worktree string // the top of Dir's worktree, or Dir outside a repository
 	Main     string // the main checkout of Dir's repository, or Dir
 	Repo     bool   // Dir is in a git repository
-	// ConfigFile is the project's .pal/config.toml (the worktree's own, else the main checkout's); "" without one.
+	// ConfigFile is the project's .pal/config.toml (see core.ConfigFile); "" without one, or when it is refused.
 	ConfigFile string
 	// Interactive: a person at this terminal, so runs and shell steps attach to it. Otherwise (an agent, --json)
 	// nothing reads stdin and a run configuration without an app starts detached.
@@ -56,8 +56,9 @@ func NewCtx(h host.Host, dir string) *Ctx {
 	c := &Ctx{Host: h, Dir: dir, Out: os.Stdout, Err: os.Stderr}
 	c.Worktree, c.Main, c.Repo = core.Locate(dir)
 	c.Vars = map[string]string{"DIR": c.Dir, "WORKTREE": c.Worktree, "MAIN": c.Main, "HOST": h.Name()}
-	c.ConfigFile = core.ConfigFile(c.Worktree, c.Main)
-	c.config, c.configErr = core.ReadConfig(c.ConfigFile)
+	if c.ConfigFile, c.configErr = core.ConfigFile(c.Worktree, c.Main); c.configErr == nil {
+		c.config, c.configErr = core.ReadConfig(c.ConfigFile)
+	}
 	if c.config.IssuesRepo != "" {
 		c.Vars["ISSUES_REPO"] = c.config.IssuesRepo
 	}
