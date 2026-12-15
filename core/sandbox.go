@@ -17,19 +17,26 @@ func SandboxName(main, worktree string) string {
 	return "pal-" + clean(filepath.Base(main)) + "-" + clean(filepath.Base(worktree))
 }
 
-// SandboxOf is the [sandbox] table of worktree's config (its own, else the main checkout's), nil when it has none or
-// there is no config. A config that can't be read is an error, never no sandbox: it may hold a [sandbox] table, and
-// running on the host what was meant for the container is worse than refusing.
+// SandboxOf is the [sandbox] table of the main checkout's config, nil when it has none or there is no config. The
+// worktree's own .pal (see OwnPal) is not read for it, so a container can't change it. A config that can't be read is
+// an error, never no sandbox: it may hold a [sandbox] table, and running on the host what was meant for the container
+// is worse than refusing. So is a worktree's own config with [sandbox] when the main checkout's has none.
 func SandboxOf(main, worktree string) (*SandboxConfig, error) {
-	c, err := ReadConfig(ConfigFile(worktree, main))
+	_, c, err := mainConfig(main)
+	if err == nil && c.Sandbox != nil {
+		return c.Sandbox, nil
+	}
+	if err == nil && OwnPal(main, worktree) {
+		_, err = ownConfig(worktree)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("can't tell whether the worktree is sandboxed: %w", err)
 	}
-	return c.Sandbox, nil
+	return nil, nil
 }
 
-// sandboxed reports whether worktree's config (its own, else the main checkout's) has [sandbox]; a config that can't
-// be read is an error (see SandboxOf).
+// sandboxed reports whether the main checkout's config has [sandbox]; a config that can't be read is an error (see
+// SandboxOf).
 func sandboxed(main, worktree string) (bool, error) {
 	sb, err := SandboxOf(main, worktree)
 	return sb != nil, err
@@ -37,9 +44,9 @@ func sandboxed(main, worktree string) (bool, error) {
 
 // SandboxExec is argv run inside the space's container when worktree is sandboxed: container exec -i -t -e
 // TERM=<$TERM> --workdir <worktree> <container> argv… (TERM xterm-256color when unset). tty false, for a command that
-// runs detached without a terminal, leaves out -i -t. Not sandboxed, it is argv unchanged. A config that can't be read
-// is an error (see SandboxOf). The terminal size needs nothing: -t sizes the container's PTY from the host's and
-// follows its resizes.
+// runs detached without a terminal, leaves out -i -t. Not sandboxed, it is argv unchanged. A config that can't be read,
+// or a worktree's own one with [sandbox], is an error (see SandboxOf). The terminal size needs nothing: -t sizes the
+// container's PTY from the host's and follows its resizes.
 func SandboxExec(main, worktree string, argv []string, tty bool) ([]string, error) {
 	if ok, err := sandboxed(main, worktree); !ok {
 		return argv, err
@@ -57,8 +64,8 @@ func SandboxExec(main, worktree string, argv []string, tty bool) ([]string, erro
 }
 
 // SandboxLine is the shell command line to type for line (a command line for sh) when worktree is sandboxed:
-// SandboxExec of sh -c line, each word quoted. Not sandboxed, it is line unchanged. A config that can't be read is an
-// error (see SandboxOf).
+// SandboxExec of sh -c line, each word quoted. Not sandboxed, it is line unchanged. A config that can't be read, or a
+// worktree's own one with [sandbox], is an error (see SandboxOf).
 func SandboxLine(main, worktree, line string, tty bool) (string, error) {
 	if ok, err := sandboxed(main, worktree); !ok {
 		return line, err

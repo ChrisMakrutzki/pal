@@ -32,8 +32,8 @@ func Available() bool {
 	return kit.Call(nil, "", "container", "system", "status") == nil
 }
 
-// Load is the [sandbox] table of the worktree's config (its own, else the main checkout's), nil when it has none. A
-// config that can't be read is an error, not no sandbox (see core.SandboxOf).
+// Load is the [sandbox] table of the main checkout's config, nil when it has none; a worktree's own .pal is not read
+// for it. A config that can't be read is an error, not no sandbox (see core.SandboxOf).
 func Load(main, worktree string) (*core.SandboxConfig, error) { return core.SandboxOf(main, worktree) }
 
 // Name is the container of the space for worktree (see core.SandboxName).
@@ -93,13 +93,14 @@ type Mount struct {
 // one. First, read-write, the worktree, allowDirs (the agent's --allow-dir folders, absolute) and the config's
 // mounts, a folder inside one listed before it left out; none of them may lie inside the main checkout's .git or
 // the shared .pal, and one that contains them must show them at the paths the read-only mounts cover (not through a
-// symlink, firmlink or a name in another case). Then, read-only, the main checkout's .git, and the shared .pal (the
-// resolved target of the main checkout's .pal) when the worktree's .pal links to it (a link a branch committed to
-// somewhere else is left out) or a read-write mount contains it, at each path a read-write mount shows it: its
-// resolved path, or, when the main checkout's .pal is a real folder, the main checkout's path as given (like .git).
-// Last, for a linked worktree, read-write, the git data it writes: .git's objects, refs, logs (made, as a mount must
-// exist), lfs when there is one, and the worktree's own git dir, which its .git file names. The task files' folder
-// is not mounted: the host shell reads a brief before container exec runs.
+// symlink, firmlink or a name in another case). A main checkout without .pal gets an empty one first, and one that
+// is not a folder or a link is an error when a read-write mount contains it. Then, read-only, the main checkout's
+// .git, and the shared .pal (the resolved target of the main checkout's .pal) when the worktree's .pal links to it
+// (a link a branch committed to somewhere else is left out) or a read-write mount contains it, at each path a
+// read-write mount shows it: its resolved path, or, when the main checkout's .pal is a real folder, the main
+// checkout's path as given (like .git). Last, for a linked worktree, read-write, the git data it writes: .git's
+// objects, refs, logs (made, as a mount must exist), lfs when there is one, and the worktree's own git dir, which its
+// .git file names. The task files' folder is not mounted: the host shell reads a brief before container exec runs.
 func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([]Mount, error) {
 	main, worktree = filepath.Clean(main), filepath.Clean(worktree)
 	gitDir := filepath.Join(main, ".git")
@@ -107,9 +108,15 @@ func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([
 		return nil, fmt.Errorf("sandbox: %q is not a directory", gitDir)
 	}
 	mainPal := filepath.Join(main, core.ConfigDir)
-	shared, palFound, palLink := "", false, false
+	if _, err := os.Lstat(mainPal); errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(mainPal, 0o755); err != nil {
+			return nil, fmt.Errorf("sandbox: can't make %q: %w", mainPal, err)
+		}
+	}
+	shared, palFound, palLink, palOther := "", false, false, false
 	if fi, err := os.Lstat(mainPal); err == nil {
 		palFound, palLink = true, fi.Mode()&os.ModeSymlink != 0
+		palOther = !palLink && !fi.IsDir()
 		if t, err := filepath.EvalSymlinks(mainPal); err == nil {
 			if fi, err := os.Stat(t); err == nil && fi.IsDir() {
 				shared = t
@@ -190,15 +197,12 @@ func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([
 	if palFound && palLink && mainCovered {
 		return nil, fmt.Errorf("sandbox: %q is a symlink inside a read-write mount: the container could change it", mainPal)
 	}
+	if palOther && mainCovered {
+		return nil, fmt.Errorf("sandbox: %q is not a directory, inside a read-write mount: the container could replace it", mainPal)
+	}
 	out = append(out, Mount{Path: gitDir, ReadOnly: true})
 	if shared != "" {
-		link := filepath.Join(worktree, core.ConfigDir)
-		linked := false
-		if fi, err := os.Lstat(link); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			target, err := filepath.EvalSymlinks(link)
-			linked = err == nil && target == shared
-		}
-		if linked || shown[shared] {
+		if core.PalLinked(main, worktree) || shown[shared] {
 			out = append(out, Mount{Path: shared, ReadOnly: true})
 		}
 		if mainPal != shared && shown[mainPal] {

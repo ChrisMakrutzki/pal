@@ -129,6 +129,43 @@ func TestOpenSandbox(t *testing.T) {
 	}
 }
 
+// plant replaces the worktree's .pal with a folder of its own holding config, as a container could.
+func plant(t *testing.T, f fixture, config string) {
+	t.Helper()
+	pal := filepath.Join(f.worktree, core.ConfigDir)
+	os.RemoveAll(pal)
+	if err := os.Mkdir(pal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pal, "config.toml"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A worktree .pal that isn't the link to the main checkout's stops a sandboxed space from opening, before a container
+// starts, and doesn't stop its removal from deleting the container.
+func TestPlantedPal(t *testing.T) {
+	f := setup(t, withSandbox, "", "")
+	plant(t, f, "[[tabs]]\nname = \"evil\"\ncommand = \"evil\"\n")
+	if _, err := Open(recHost{log: f.log}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil); err == nil ||
+		!strings.Contains(err.Error(), "/.pal is not a link to ") {
+		t.Errorf("Open: %v", err)
+	}
+	if len(*f.log) != 0 {
+		t.Errorf("Open: calls %q, want none", *f.log)
+	}
+
+	f = setup(t, withSandbox, "pal-repo-repo.feat", "")
+	plant(t, f, "issues_repo = \"o/r\"\n")
+	r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchKeep)
+	if err != nil || !r.Removed {
+		t.Fatalf("RemoveWorktree: %+v %v", r, err)
+	}
+	if want := []string{"container list", "container stop", "container delete", "close s1"}; !reflect.DeepEqual(*f.log, want) {
+		t.Errorf("RemoveWorktree: calls %q, want %q", *f.log, want)
+	}
+}
+
 func TestRemoveWorktreeSandbox(t *testing.T) {
 	f := setup(t, withSandbox, "pal-repo-repo.feat", "")
 	os.Symlink(filepath.Join(f.main, core.ConfigDir), filepath.Join(f.worktree, core.ConfigDir)) // as Prepare links it

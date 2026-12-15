@@ -17,7 +17,7 @@ import (
 //
 //	built-in                              Builtins
 //	user     ~/.config/pal/commands/*.toml
-//	project  .pal/config.toml of the worktree (else of the main checkout)
+//	project  .pal/config.toml of the main checkout (or the worktree's own, see core.ConfigFile)
 //
 // Both files hold [[commands]] tables:
 //
@@ -296,6 +296,8 @@ func Load(c *Ctx) *Registry {
 		r.Add(cs...)
 		r.AddKeys(keys...)
 		r.Warnings = append(r.Warnings, warns...)
+	} else if c.configErr != nil { // the config refused (a file that can't be read warns through readCommands)
+		r.Warnings = append(r.Warnings, c.configErr.Error())
 	}
 	r.Hide(c)
 	return r

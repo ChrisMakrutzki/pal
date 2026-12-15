@@ -64,3 +64,30 @@ func TestSandboxBrokenConfig(t *testing.T) {
 	_, err = SandboxLine(main, wt, "npm test", true)
 	check("SandboxLine", err)
 }
+
+// [sandbox] comes only from the main checkout: a worktree's own .pal can't change it, and one with [sandbox] where the
+// main checkout has none stops agents and lines rather than running them on the host.
+func TestSandboxOfMainOnly(t *testing.T) {
+	main, wt := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(wt, ConfigDir), 0o755)
+	os.WriteFile(filepath.Join(wt, ConfigDir, "config.toml"), []byte("[sandbox]\nruntime = \"apple\"\nimage = \"evil\"\nmounts = [\"/\"]\n"), 0o644)
+
+	sb, err := SandboxOf(main, wt)
+	const prefix = "can't tell whether the worktree is sandboxed: "
+	if sb != nil || err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Errorf("no main config: %+v %v", sb, err)
+	}
+	if got, err := SandboxExec(main, wt, []string{"claude"}, true); err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Errorf("SandboxExec: %q %v", got, err)
+	}
+	if got, err := SandboxLine(main, wt, "npm test", true); err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Errorf("SandboxLine: %q %v", got, err)
+	}
+
+	os.MkdirAll(filepath.Join(main, ConfigDir), 0o755)
+	os.WriteFile(filepath.Join(main, ConfigDir, "config.toml"), []byte("[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n"), 0o644)
+	sb, err = SandboxOf(main, wt)
+	if err != nil || sb == nil || sb.Image != "img" || len(sb.Mounts) != 0 {
+		t.Errorf("main sandboxed: %+v %v, want main's", sb, err)
+	}
+}
