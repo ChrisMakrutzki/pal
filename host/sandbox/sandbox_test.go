@@ -151,19 +151,55 @@ func TestEnsure(t *testing.T) {
 	_, main, worktree := repo(t)
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
-	t.Setenv("PAL_TEST_SET", "v=1")
+	const secret = "sk-sentinel=0123456789" // with a "=", to show the file holds it verbatim
+	t.Setenv("PAL_TEST_SET", secret)
 	os.Unsetenv("PAL_TEST_UNSET")
 	name := Name(main, worktree)
 	c := &core.SandboxConfig{Runtime: "apple", Image: "ubuntu:24.04", CPUs: 4, Memory: "8G",
 		Env: []string{"PAL_TEST_SET", "PAL_TEST_UNSET"}}
-	calls := fake(t, map[string]string{"other": "running"}, "")
-	if err := Ensure(c, main, worktree, nil); err != nil {
+	// ensure runs Ensure(c), checking the env file while container run runs, which fails with fail when it is set;
+	// path is the file's
+	var path string
+	ensure := func(fail string) (*[]string, error) {
+		path = ""
+		calls, restore := Fake(func(cmd []string, _ string) (string, error) {
+			if cmd[1] != "run" {
+				return "[]", nil
+			}
+			for i, a := range cmd {
+				if strings.Contains(a, secret) {
+					t.Errorf("run argv holds the value: %q", a)
+				}
+				if a == "--env-file" && i+1 < len(cmd) {
+					path = cmd[i+1]
+				}
+			}
+			if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+				t.Errorf("env file %q: %v %v, want a 0600 file", path, fi, err)
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != "PAL_TEST_SET="+secret+"\n" {
+				t.Errorf("env file: %q %v, want only PAL_TEST_SET", b, err)
+			}
+			if fail != "" {
+				return "", errors.New(strings.Join(cmd, " ") + ": " + fail)
+			}
+			return "", nil
+		})
+		defer restore()
+		err := Ensure(c, main, worktree, nil)
+		if _, serr := os.Stat(path); path == "" || !errors.Is(serr, os.ErrNotExist) {
+			t.Errorf("env file %q after the run: %v, want it gone", path, serr)
+		}
+		return calls, err
+	}
+	calls, err := ensure("")
+	if err != nil {
 		t.Fatal(err)
 	}
 	vol := func(p string) string { return "--volume " + p + ":" + p }
 	tasks := filepath.Join(state, "wtspace", "tasks")
 	dir := filepath.Join(state, "pal", "sandboxes", name, "claude")
-	run := "container run --detach --name " + name + " --cpus 4 --memory 8G --env PAL_TEST_SET=v=1 --env CLAUDE_CONFIG_DIR=" + dir + " " +
+	run := "container run --detach --name " + name + " --cpus 4 --memory 8G --env-file " + path + " --env CLAUDE_CONFIG_DIR=" + dir + " " +
 		strings.Join([]string{vol(worktree), vol(filepath.Join(main, ".git")), vol(filepath.Join(main, core.ConfigDir)), vol(tasks), vol(dir)}, " ") +
 		" ubuntu:24.04 sleep infinity"
 	if want := []string{list, run}; !reflect.DeepEqual(*calls, want) {
@@ -193,25 +229,31 @@ func TestEnsure(t *testing.T) {
 		}
 	}
 
-	fake(t, nil, "run")
-	if err := Ensure(c, main, worktree, nil); err == nil || !strings.Contains(err.Error(), "boom") {
+	if _, err := ensure("boom"); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("run fails: %v", err)
 	}
 
 	// kit's error repeats the command line, and stderr may echo a value: neither shows the env values
-	const secret = "sk-sentinel-0123456789"
-	t.Setenv("PAL_TEST_SET", secret)
-	_, restore := Fake(func(cmd []string, _ string) (string, error) {
-		if cmd[1] == "run" {
-			return "", errors.New(strings.Join(cmd, " ") + ": bad token " + secret)
-		}
-		return "[]", nil
-	})
-	defer restore()
-	err := Ensure(c, main, worktree, nil)
-	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "--env PAL_TEST_SET=…") {
+	if _, err := ensure("bad token " + secret); err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "bad token") {
 		t.Errorf("run fails with an env value: %v", err)
 	}
+
+	// a value with a line break can't be an env file's line: nothing runs, no file is left
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	const broken = "sk-line\nbreak-0123456789"
+	t.Setenv("PAL_TEST_SET", broken)
+	calls = fake(t, nil, "")
+	if err := Ensure(c, main, worktree, nil); err == nil || !strings.Contains(err.Error(), "PAL_TEST_SET") || strings.Contains(err.Error(), "sk-line") || strings.Contains(err.Error(), "break-0123456789") {
+		t.Errorf("line break: %v, want an error naming PAL_TEST_SET without its value", err)
+	}
+	if want := []string{list}; !reflect.DeepEqual(*calls, want) {
+		t.Errorf("line break: calls %q, want %q", *calls, want)
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+		t.Errorf("line break: temp dir holds %v %v, want nothing", left, err)
+	}
+
 	if err := Ensure(nil, main, worktree, nil); err != nil {
 		t.Errorf("no sandbox: %v", err)
 	}

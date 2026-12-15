@@ -362,7 +362,8 @@ func Interrupt(name string, pid int) error {
 // Ensure has the space's container running, for a space about to open: made when there is none (from the config as
 // it is now), started when it is stopped. An existing one is used as it is. A container it makes gets its own Claude
 // config dir (ClaudeDir, made 0700), mounted at the same path and named by CLAUDE_CONFIG_DIR; the host's is never
-// mounted.
+// mounted. The values of c.Env go to the container run through a 0600 temp file (--env-file), never the argv, and the
+// file is removed when the call returns; a value with a line break is an error.
 func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) error {
 	if c == nil {
 		return nil
@@ -395,10 +396,13 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 	if c.Memory != "" {
 		args = append(args, "--memory", c.Memory)
 	}
-	var secrets, bare []string // old, new pairs for strings.NewReplacer: K=V first, then a value stderr may echo
+	var lines, secrets, bare []string // secrets: old, new pairs for strings.NewReplacer: K=V first, then a value stderr may echo
 	for _, k := range c.Env {
 		if v, ok := os.LookupEnv(k); ok {
-			args = append(args, "--env", k+"="+v)
+			if strings.ContainsAny(v, "\n\r") { // an env file holds one raw K=V per line
+				return fmt.Errorf("sandbox: env %s has a line break, which an env file can't hold", k)
+			}
+			lines = append(lines, k+"="+v+"\n")
 			secrets = append(secrets, k+"="+v, k+"=…")
 			if len(v) >= 8 { // shorter ones would garble the message more than they hide
 				bare = append(bare, v, "…")
@@ -406,6 +410,21 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 		}
 	}
 	secrets = append(secrets, bare...)
+	if len(lines) > 0 { // through a file, not the argv, which any local user can read with ps
+		f, err := os.CreateTemp("", "pal-env-") // 0600
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		_, err = f.WriteString(strings.Join(lines, ""))
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+		args = append(args, "--env-file", f.Name())
+	}
 	args = append(args, "--env", "CLAUDE_CONFIG_DIR="+claudeDir)
 	for _, m := range mounts {
 		args = append(args, "--volume", m+":"+m)
