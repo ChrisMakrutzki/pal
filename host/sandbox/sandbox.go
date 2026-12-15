@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ChrisMakrutzki/pal/core"
@@ -511,7 +512,9 @@ func Interrupt(name string, pid int) error {
 // it is now), started when it is stopped. An existing one is used as it is. A container it makes gets its own Claude
 // config dir (ClaudeDir, made 0700), mounted at the same path and named by CLAUDE_CONFIG_DIR; the host's is never
 // mounted. The values of c.Env go to the container run through a 0600 temp file (--env-file), never the argv, and the
-// file is removed when the call returns; a value with a line break is an error.
+// file is removed when the call returns; a value with a line break is an error. Before the container is made, its
+// Claude config dir gets a .claude.json marking Claude's onboarding done and the worktree trusted, so claude opens
+// at its prompt; anything already at that path is left as it is.
 //
 // For a linked worktree it first writes the host's record of it (core.GitRecord: the main checkout, the worktree and
 // its git dir), which pal's own git there follows instead of the git files the container can write, also when the
@@ -545,6 +548,9 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 	}
 	claudeDir := ClaudeDir(name)
 	if err := os.MkdirAll(claudeDir, 0o700); err != nil { // it may come to hold credentials
+		return err
+	}
+	if err := seedClaudeConfig(claudeDir, worktree); err != nil {
 		return err
 	}
 	args := []string{"run", "--detach", "--name", name}
@@ -597,6 +603,35 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 		return redact(err, secrets)
 	}
 	return nil
+}
+
+// seedClaudeConfig writes dir's .claude.json with only Claude's onboarding marked done and worktree trusted, so
+// claude skips its first-run screens; nothing comes from the host's Claude config. The container can write dir, so
+// the file is made without following a link, and anything already at the path (a file Claude wrote, a link) is left
+// alone.
+func seedClaudeConfig(dir, worktree string) error {
+	b, err := json.Marshal(map[string]any{
+		"hasCompletedOnboarding": true,
+		"projects":               map[string]any{filepath.Clean(worktree): map[string]bool{"hasTrustDialogAccepted": true}},
+	})
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, ".claude.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(f.Name()) // a half-written file would be left alone next time
+	}
+	return err
 }
 
 // redact is err without the env values it names (kit's error repeats the command line), each pair of secrets an
