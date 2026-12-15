@@ -5,32 +5,24 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/ChrisMakrutzki/pal/core"
-	"github.com/ChrisMakrutzki/pal/host/sandbox"
 	"github.com/ChrisMakrutzki/pal/run"
 )
 
-// PortState is a dev server: a process listening on a TCP port from inside a checkout, on the host or in a space's
-// sandbox container (then PID is its pid in there).
+// PortState is a dev server: a process listening on a TCP port from inside a checkout.
 type PortState struct {
-	Port      int    `json:"port"`
-	PID       int    `json:"pid"`
-	Command   string `json:"command"`
-	Worktree  string `json:"worktree"`
-	Branch    string `json:"branch,omitempty"`
-	Config    string `json:"config,omitempty"`    // the checkout's run configuration on that port, if any
-	Address   string `json:"address,omitempty"`   // the sandbox container's address, "" on the host
-	Container string `json:"container,omitempty"` // the sandbox container it runs in, "" on the host
+	Port     int    `json:"port"`
+	PID      int    `json:"pid"`
+	Command  string `json:"command"`
+	Worktree string `json:"worktree"`
+	Branch   string `json:"branch,omitempty"`
+	Config   string `json:"config,omitempty"` // the checkout's run configuration on that port, if any
 }
-
-// Addr is where p listens: <address>:<port> in a sandbox container, :<port> on the host.
-func (p PortState) Addr() string { return p.Address + ":" + strconv.Itoa(p.Port) }
 
 // listener is one LISTEN socket from lsof.
 type listener struct {
@@ -94,32 +86,6 @@ func cwds(pids []int) map[int]string {
 	return m
 }
 
-// boxListener is a listener in a space's sandbox container, with its pid in there.
-type boxListener struct {
-	container, ip, cmd, cwd string
-	pid, port               int
-}
-
-// boxListeners are the listeners in the running containers of spaces; none when the container CLI is missing or
-// fails, and none of a container that can't be looked into (stopped meanwhile).
-func boxListeners() []boxListener {
-	cs, err := sandbox.Spaces()
-	if err != nil {
-		return nil
-	}
-	var out []boxListener
-	for _, c := range cs {
-		s, err := sandbox.Look(c.Name)
-		if err != nil {
-			continue
-		}
-		for _, l := range s.Listeners {
-			out = append(out, boxListener{c.Name, c.IP, s.Command(l.PID), s.Procs[l.PID].Cwd, l.PID, l.Port})
-		}
-	}
-	return out
-}
-
 // apps maps each pid that runs from a macOS app bundle (IntelliJ, a browser) to true: those listen on ports too,
 // but aren't dev servers.
 func apps(pids []int) map[int]bool {
@@ -143,8 +109,8 @@ func apps(pids []int) map[int]bool {
 }
 
 // listPorts lists the dev servers running in this project's checkouts (main and worktrees), or with all in any
-// checkout under ~/projects, by port (then address). Each listener's directory is resolved to its checkout, so only
-// checkouts that run something are looked at. Servers in the running sandbox containers of spaces count too.
+// checkout under ~/projects, by port. Each listener's directory is resolved to its checkout, so only checkouts that
+// run something are looked at.
 func listPorts(c *Ctx, all bool) ([]PortState, error) {
 	ls, err := listeners()
 	if err != nil {
@@ -176,34 +142,6 @@ func listPorts(c *Ctx, all bool) ([]PortState, error) {
 		places[dir] = p
 		return p
 	}
-	// config is the worktree's run configuration on port, if any; a host listener is none of a sandboxed worktree's,
-	// as those run in its container
-	config := func(worktree string, port int, onHost bool) string {
-		if sb, err := run.Sandboxed(worktree); onHost && (sb || err != nil) {
-			return ""
-		}
-		cfgs, err := run.Load(worktree)
-		if err != nil {
-			return ""
-		}
-		var on []run.Config
-		for _, cfg := range cfgs {
-			if run.PortIn(cfg, worktree) == port {
-				on = append(on, cfg)
-			}
-		}
-		switch {
-		case len(on) == 1:
-			return on[0].Name
-		case len(on) > 1: // configs sharing a port (Staging, Prod): the one whose command runs
-			for _, cfg := range on {
-				if runs, _ := run.Running(cfgs, cfg, worktree); runs {
-					return cfg.Name
-				}
-			}
-		}
-		return ""
-	}
 	out := []PortState{}
 	for _, l := range ls {
 		if gui[l.pid] {
@@ -213,20 +151,29 @@ func listPorts(c *Ctx, all bool) ([]PortState, error) {
 		if !p.ok {
 			continue
 		}
-		out = append(out, PortState{Port: l.port, PID: l.pid, Command: l.cmd, Worktree: p.worktree, Branch: p.branch,
-			Config: config(p.worktree, l.port, true)})
-	}
-	for _, l := range boxListeners() {
-		p := resolve(l.cwd)
-		if !p.ok {
-			continue
+		ps := PortState{Port: l.port, PID: l.pid, Command: l.cmd, Worktree: p.worktree, Branch: p.branch}
+		if cfgs, err := run.Load(p.worktree); err == nil {
+			var on []run.Config
+			for _, cfg := range cfgs {
+				if run.PortIn(cfg, p.worktree) == l.port {
+					on = append(on, cfg)
+				}
+			}
+			switch {
+			case len(on) == 1:
+				ps.Config = on[0].Name
+			case len(on) > 1: // configs sharing a port (Staging, Prod): the one whose command runs
+				for _, cfg := range on {
+					if run.Running(cfgs, cfg, p.worktree) {
+						ps.Config = cfg.Name
+						break
+					}
+				}
+			}
 		}
-		out = append(out, PortState{Port: l.port, PID: l.pid, Command: l.cmd, Worktree: p.worktree, Branch: p.branch,
-			Config: config(p.worktree, l.port, false), Address: l.ip, Container: l.container})
+		out = append(out, ps)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Port < out[j].Port || out[i].Port == out[j].Port && out[i].Address < out[j].Address
-	})
+	sort.Slice(out, func(i, j int) bool { return out[i].Port < out[j].Port })
 	return out, nil
 }
 
@@ -243,11 +190,7 @@ func (l PortList) Text() string {
 			if p.Config != "" {
 				what = p.Config + " (" + p.Command + ")"
 			}
-			pid := "pid " + strconv.Itoa(p.PID)
-			if p.Container != "" {
-				pid += " in " + p.Container
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", p.Addr(), core.ShortPath(p.Worktree), what, pid)
+			fmt.Fprintf(w, ":%d\t%s\t%s\tpid %d\n", p.Port, core.ShortPath(p.Worktree), what, p.PID)
 		}
 	})
 }
@@ -257,37 +200,12 @@ func portList(c *Ctx, s *Step) (any, error) {
 	return PortList(ps), err
 }
 
-// portStop stops what listens on a port on the host, or with <ip>:<port> in the sandbox container at that address.
 func portStop(c *Ctx, s *Step) (any, error) {
-	ip, num, _ := strings.Cut(s.Str("port"), ":")
-	if num == "" {
-		ip, num = "", ip
-	}
-	port, err := strconv.Atoi(num)
+	port, err := strconv.Atoi(strings.TrimPrefix(s.Str("port"), ":"))
 	if err != nil || port <= 0 {
-		return nil, fmt.Errorf("port %q: a port number or <ip>:<port>", s.Str("port"))
-	}
-	addr := ip + ":" + strconv.Itoa(port)
-	if ip != "" {
-		for _, l := range boxListeners() {
-			if l.ip == ip && l.port == port {
-				c.progress("stopping what listens on " + addr + " in " + l.container)
-				return map[string]string{"stopped": addr}, run.StopIn(l.container, ip, port)
-			}
-		}
-		return nil, errors.New("nothing listens on " + addr)
+		return nil, fmt.Errorf("port %q: a port number", s.Str("port"))
 	}
 	if !portListened(port) {
-		var in []string
-		for _, l := range boxListeners() {
-			if a := l.ip + addr; l.port == port && !slices.Contains(in, a) {
-				in = append(in, a)
-			}
-		}
-		if len(in) > 0 {
-			sort.Strings(in)
-			return nil, fmt.Errorf("nothing on the host listens on port %d; in sandboxes: %s", port, strings.Join(in, ", "))
-		}
 		return nil, errors.New("nothing listens on port " + strconv.Itoa(port))
 	}
 	c.progress(fmt.Sprintf("stopping what listens on :%d", port))
@@ -320,11 +238,8 @@ func portCandidates(c *Ctx) ([]Candidate, error) {
 		if p.Branch != "" {
 			label += " · " + p.Branch
 		}
-		value, detail := strconv.Itoa(p.Port), what+"  pid "+strconv.Itoa(p.PID)
-		if p.Container != "" {
-			value, detail = p.Addr(), detail+" in "+p.Container
-		}
-		out = append(out, Candidate{Value: value, Label: p.Addr() + "  " + label, Detail: detail, Kind: "port"})
+		out = append(out, Candidate{Value: strconv.Itoa(p.Port), Label: fmt.Sprintf(":%d  %s", p.Port, label),
+			Detail: what + "  pid " + strconv.Itoa(p.PID), Kind: "port"})
 	}
 	return out, nil
 }
@@ -347,31 +262,22 @@ func (r PortsStopped) Text() string {
 }
 
 // portStopAll stops every dev server port.list shows (with --everywhere, in every checkout under ~/projects), all
-// at once: one interrupt per process, however many ports it listens on. A server in a sandbox container is stopped
-// inside it.
+// at once: one interrupt per process, however many ports it listens on.
 func portStopAll(c *Ctx, s *Step) (any, error) {
 	ps, err := listPorts(c, s.Bool("everywhere"))
 	if err != nil || len(ps) == 0 {
 		return PortsStopped{Stopped: ps}, err
 	}
 	c.progress(fmt.Sprintf("stopping %d dev server(s)", len(ps)))
-	type proc struct {
-		container string // "" on the host
-		pid       int
-	}
-	seen := map[proc]bool{}
+	seen := map[int]bool{}
 	errs := make(chan error, len(ps))
 	n := 0
 	for _, p := range ps {
-		if seen[proc{p.Container, p.PID}] {
+		if seen[p.PID] {
 			continue
 		}
-		seen[proc{p.Container, p.PID}] = true
+		seen[p.PID] = true
 		n++
-		if p.Container != "" {
-			go func(p PortState) { errs <- run.StopIn(p.Container, p.Address, p.Port) }(p)
-			continue
-		}
 		go func(port int) { errs <- run.StopPort(c.terminals(), port) }(p.Port)
 	}
 	var all []error

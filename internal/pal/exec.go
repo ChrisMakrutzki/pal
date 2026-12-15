@@ -29,7 +29,7 @@ type Ctx struct {
 	Worktree string // the top of Dir's worktree, or Dir outside a repository
 	Main     string // the main checkout of Dir's repository, or Dir
 	Repo     bool   // Dir is in a git repository
-	// ConfigFile is the project's .pal/config.toml (see core.ConfigFile); "" without one, or when it is refused.
+	// ConfigFile is the project's .pal/config.toml (the worktree's own, else the main checkout's); "" without one.
 	ConfigFile string
 	// Interactive: a person at this terminal, so runs and shell steps attach to it. Otherwise (an agent, --json)
 	// nothing reads stdin and a run configuration without an app starts detached.
@@ -48,6 +48,7 @@ type Ctx struct {
 	config    core.Config // ConfigFile, read once
 	configErr error
 	has       map[string]bool // requirements checked so far (see unmet)
+	warned    bool            // warnIgnored wrote its warnings
 }
 
 // NewCtx is the context for dir in host h. It asks git where dir is and reads the project's config once; the rest
@@ -56,9 +57,8 @@ func NewCtx(h host.Host, dir string) *Ctx {
 	c := &Ctx{Host: h, Dir: dir, Out: os.Stdout, Err: os.Stderr}
 	c.Worktree, c.Main, c.Repo = core.Locate(dir)
 	c.Vars = map[string]string{"DIR": c.Dir, "WORKTREE": c.Worktree, "MAIN": c.Main, "HOST": h.Name()}
-	if c.ConfigFile, c.configErr = core.ConfigFile(c.Worktree, c.Main); c.configErr == nil {
-		c.config, c.configErr = core.ReadConfig(c.ConfigFile)
-	}
+	c.ConfigFile = core.ConfigFile(c.Worktree, c.Main)
+	c.config, c.configErr = core.ReadConfig(c.ConfigFile)
 	if c.config.IssuesRepo != "" {
 		c.Vars["ISSUES_REPO"] = c.config.IssuesRepo
 	}
@@ -76,6 +76,18 @@ func NewCtx(h host.Host, dir string) *Ctx {
 
 // runs are the worktree's run configurations.
 func (c *Ctx) runs() ([]run.Config, error) { return run.From(c.config), c.configErr }
+
+// warnIgnored writes the warnings about tables of the project's config that pal no longer reads (see
+// core.IgnoredTables) to Err, once per pal run: for a step that would have used them.
+func (c *Ctx) warnIgnored() {
+	if c.warned {
+		return
+	}
+	c.warned = true
+	for _, w := range core.IgnoredTables(c.ConfigFile) {
+		fmt.Fprintln(c.Err, "warning: "+w)
+	}
+}
 
 func (c *Ctx) progress(msg string) {
 	if c.Progress != nil {

@@ -38,12 +38,11 @@ func TestInstalledAgentsOnly(t *testing.T) {
 	if err != nil || len(cands) != 1 || cands[0].Value != "codex" {
 		t.Errorf("--agent candidates = %v, %v; want only codex", cands, err)
 	}
-	dir := t.TempDir()
-	if got, err := defaultAgent(dir, dir); got != "codex" || err != nil {
+	if got, err := defaultAgent(); got != "codex" || err != nil {
 		t.Errorf("defaultAgent() = %q, %v; want codex", got, err)
 	}
 	fakeAgents(t)
-	if _, err := defaultAgent(dir, dir); err == nil {
+	if _, err := defaultAgent(); err == nil {
 		t.Error("defaultAgent: no error with no agent installed")
 	}
 }
@@ -238,8 +237,7 @@ func TestAgentCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		words, _, err := c.agentCommand(s.Str("agent"), c.Worktree, s)
-		return words, err
+		return c.agentCommand(s.Str("agent"), s)
 	}
 	for _, tc := range []struct {
 		step string

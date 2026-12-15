@@ -12,7 +12,6 @@ import (
 	"text/tabwriter"
 
 	"github.com/ChrisMakrutzki/pal/core"
-	"github.com/ChrisMakrutzki/pal/host/sandbox"
 	"github.com/ChrisMakrutzki/pal/space"
 )
 
@@ -48,11 +47,11 @@ type pr struct {
 
 // classify says whether w can go without losing anything, and why (not). Safe is clean, nothing that only exists
 // here, and merged: contained in origin's default branch, or the head of a merged PR (a squash merge).
-func classify(c *Ctx, w core.Worktree, def string, prs map[string]pr, busy map[string]string) (safe bool, reason string, merged *pr) {
+func classify(c *Ctx, w core.Worktree, def string, prs map[string]pr, busy map[string]bool) (safe bool, reason string, merged *pr) {
 	run := func(args ...string) (string, error) { return core.Run(w.Path, "git", args...) }
 	switch {
-	case busy[w.Path] != "":
-		return false, busy[w.Path], nil
+	case busy[w.Path]:
+		return false, "an agent is working in it", nil
 	case w.Branch == "":
 		return false, "detached HEAD", nil
 	}
@@ -164,68 +163,27 @@ func isAncestor(dir, a, b string) bool {
 	return err == nil
 }
 
-// busyAgents are the worktrees (and anything under them) with a claude at work in them: a busy record in the host's
-// Claude config dir whose process is alive, and for a sandboxed worktree a busy record in its sandbox's whose process
-// is alive in the container (asked through container exec, only for busy records; a stopped container has none).
-// Each maps to why it must be kept. A worktree whose sandbox config can't be read is kept too, with the config error:
-// whether a sandboxed claude works in it is unknown.
-func busyAgents(main string, paths []string) map[string]string {
-	const working = "an agent is working in it"
-	out := map[string]string{}
-	host, _ := filepath.Glob(filepath.Join(core.ClaudeDir(), "sessions", "*.json"))
-	for _, s := range busyRecords(host, os.ReadFile) {
-		if syscall.Kill(s.PID, 0) != nil {
+// busyAgents are the worktrees (and anything under them) with a claude at work in them.
+func busyAgents(paths []string) map[string]bool {
+	files, _ := filepath.Glob(filepath.Join(core.ClaudeDir(), "sessions", "*.json"))
+	out := map[string]bool{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		var s struct {
+			PID    int    `json:"pid"`
+			Cwd    string `json:"cwd"`
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(b, &s) != nil || s.Status != "busy" || syscall.Kill(s.PID, 0) != nil {
 			continue
 		}
 		for _, p := range paths {
-			if under(s.Cwd, p) {
-				out[p] = working
+			if s.Cwd == p || strings.HasPrefix(s.Cwd, p+"/") {
+				out[p] = true
 			}
-		}
-	}
-	for _, p := range paths {
-		c, err := sandbox.Load(main, p)
-		if err != nil {
-			if out[p] == "" {
-				out[p] = oneLine(err)
-			}
-			continue
-		}
-		if c == nil {
-			continue
-		}
-		name := sandbox.Name(main, p)
-		for _, s := range busyRecords(sandbox.Sessions(name), sandbox.ReadRecord) {
-			if under(s.Cwd, p) && sandbox.Alive(name, s.PID) {
-				out[p] = working
-			}
-		}
-	}
-	return out
-}
-
-// under reports whether cwd is dir or lies under it.
-func under(cwd, dir string) bool { return cwd == dir || strings.HasPrefix(cwd, dir+"/") }
-
-// sessionRecord is what busyAgents reads of a claude's session record.
-type sessionRecord struct {
-	PID    int    `json:"pid"`
-	Cwd    string `json:"cwd"`
-	Status string `json:"status"`
-}
-
-// busyRecords are the busy ones of the session record files, each read with read: the host's plainly
-// (os.ReadFile), a sandbox's as sandbox.ReadRecord does, since its container writes them.
-func busyRecords(files []string, read func(string) ([]byte, error)) []sessionRecord {
-	var out []sessionRecord
-	for _, f := range files {
-		b, err := read(f)
-		if err != nil {
-			continue
-		}
-		var s sessionRecord
-		if json.Unmarshal(b, &s) == nil && s.Status == "busy" {
-			out = append(out, s)
 		}
 	}
 	return out
@@ -259,7 +217,7 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 	for _, w := range ws {
 		paths = append(paths, w.Path)
 	}
-	busy := busyAgents(c.Main, paths)
+	busy := busyAgents(paths)
 	sort.SliceStable(ws, func(i, j int) bool { return !samePath(ws[i].Path, c.Worktree) && samePath(ws[j].Path, c.Worktree) })
 	out := CleanupList{}
 	var errs []string
@@ -274,13 +232,10 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 			item.Verdict = "removable"
 		default:
 			c.progress("removing " + core.ShortPath(w.Path))
-			var err, after error // after: a failure once the worktree is gone (its container, its space)
+			var err, after error // after: a failure once the worktree is gone (its space)
 			if samePath(w.Path, c.Worktree) {
 				if own, err = c.Host.Find(w.Path); err == nil {
-					var removed bool
-					if removed, after = space.DeleteWorktree(w, false, core.BranchIfMerged); !removed {
-						err, after = after, nil
-					}
+					err = core.Remove(w, false, core.BranchIfMerged)
 				}
 				if err == nil {
 					c.CD = c.Main // the shell's directory is gone
@@ -308,7 +263,7 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 					}
 				}
 			}
-			if after != nil { // the worktree is gone, but not all of it: say what was left on its row
+			if after != nil { // the worktree is gone, but not its space: say so on its row
 				item.Reason += "; " + oneLine(after)
 			}
 			if samePath(w.Path, c.Worktree) {
@@ -335,5 +290,5 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 	return out, nil
 }
 
-// oneLine is err's text on one line, to fit a table row: errors.Join puts its errors on lines of their own.
+// oneLine is err's text on one line, to fit a table row.
 func oneLine(err error) string { return strings.ReplaceAll(err.Error(), "\n", "; ") }

@@ -131,13 +131,8 @@ func GetStatus(c *Ctx) (Status, error) {
 		}
 		var runs []RunState
 		for _, cfg := range cfgs {
-			on, err := run.Running(cfgs, cfg, c.Worktree)
-			if err != nil { // the look is per worktree: one error stands for all configurations
-				fail("runs", err)
-				return
-			}
-			if on {
-				runs = append(runs, RunState{cfg, true, run.PortIn(cfg, c.Worktree), ""})
+			if run.Running(cfgs, cfg, c.Worktree) {
+				runs = append(runs, RunState{cfg, true, run.PortIn(cfg, c.Worktree)})
 			}
 		}
 		mu.Lock()

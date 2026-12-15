@@ -6,30 +6,20 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/ChrisMakrutzki/pal/core"
 )
 
-// Agents are the agent CLIs pal knows (host.KnownAgents, which says more); here so host/sandbox, which host
-// imports by way of run, can tell them too.
-var Agents = []string{"claude", "codex", "pi"}
-
 // Call runs a CLI and decodes its JSON stdout into out, when out is non-nil. stdin, if non-empty, is piped in. It is
 // a variable so tests can see the commands an adapter runs without the app.
 var Call = call
 
-// Output runs a CLI as Call does and returns its stdout as it is, for one that prints no JSON. It is a variable for
-// the same reason; Fake replaces it too.
-var Output = output
-
-func output(stdin string, name string, args ...string) (string, error) {
+func call(out any, stdin string, name string, args ...string) error {
 	var stderr bytes.Buffer
 	cmd := exec.Command(name, args...)
 	cmd.Stderr = &stderr
@@ -42,17 +32,8 @@ func output(stdin string, name string, args ...string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", fmt.Errorf("%s %s: %s", name, strings.Join(args, " "), msg)
+		return fmt.Errorf("%s %s: %s", name, strings.Join(args, " "), msg)
 	}
-	return string(b), nil
-}
-
-func call(out any, stdin string, name string, args ...string) error {
-	s, err := output(stdin, name, args...)
-	if err != nil {
-		return err
-	}
-	b := []byte(s)
 	if out == nil {
 		return nil
 	}
@@ -84,28 +65,12 @@ func LoginShell() string {
 }
 
 // ClaudeStatus is the status claude records for its process pid (busy → working, waiting on a prompt or question →
-// blocked, idle) and since when, "" when pid is no claude. The record is in core.ClaudeDir()/sessions; claude on the
-// host writes it, so it is read plainly.
+// blocked, idle) and since when, "" when pid is no claude. The record is in core.ClaudeDir()/sessions.
 func ClaudeStatus(pid int) (string, time.Time) {
 	b, err := os.ReadFile(filepath.Join(core.ClaudeDir(), "sessions", fmt.Sprintf("%d.json", pid)))
 	if err != nil {
 		return "", time.Time{}
 	}
-	return statusOf(b)
-}
-
-// RecordStatus is the status in claude's session record at path, mapped as ClaudeStatus says, and since when; ""
-// when the file can't be read. It is for a record a sandbox's container writes, read as ReadRecord says.
-func RecordStatus(path string) (string, time.Time) {
-	b, err := ReadRecord(path)
-	if err != nil {
-		return "", time.Time{}
-	}
-	return statusOf(b)
-}
-
-// statusOf is the status in the session record b, mapped as ClaudeStatus says, and since when; "" when b isn't one.
-func statusOf(b []byte) (string, time.Time) {
 	var r struct {
 		Status  string
 		Updated int64 `json:"statusUpdatedAt"`
@@ -124,28 +89,6 @@ func statusOf(b []byte) (string, time.Time) {
 		return "blocked", since
 	}
 	return r.Status, since
-}
-
-// maxRecord is the most ReadRecord reads; claude's session records are well under 1 KiB.
-const maxRecord = 64 << 10
-
-// ReadRecord reads claude's session record at path: a regular file, not reached through a symlink, of at most
-// 64 KiB. A sandbox's records are written from inside its container, so they may be anything: a link to a host file,
-// a FIFO (opened without blocking), /dev/zero.
-func ReadRecord(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: not a regular file", path)
-	}
-	b, err := io.ReadAll(io.LimitReader(f, maxRecord+1))
-	if err == nil && len(b) > maxRecord {
-		err = fmt.Errorf("%s: over %d bytes", path, maxRecord)
-	}
-	return b, err
 }
 
 // Tail keeps the last n lines of s (all when n <= 0).

@@ -15,7 +15,6 @@ import (
 	"github.com/ChrisMakrutzki/pal/claude"
 	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
-	"github.com/ChrisMakrutzki/pal/host/sandbox"
 	"github.com/ChrisMakrutzki/pal/run"
 	"github.com/ChrisMakrutzki/pal/space"
 )
@@ -77,8 +76,8 @@ func init() {
 			Description: "fetch origin, then rebase the worktree's branch onto origin's default branch, or fast-forward that branch itself; uncommitted changes stay (it refuses when they touch files the update changes), and a rebase with conflicts is aborted"},
 		{Name: "status", Shows: true, Reads: true, Run: func(c *Ctx, s *Step) (any, error) { return GetStatus(c) },
 			Description: "the worktree's branch against the default one, its PR with checks and review, and what runs in it"},
-		{Name: "host", Shows: true, Reads: true, Run: func(c *Ctx, s *Step) (any, error) { return hostOf(c), nil },
-			Description: "the terminal app pal runs in (rex, herdr-app or none) and its session, and whether a sandbox can run here and the project sets one"},
+		{Name: "host", Shows: true, Reads: true, Run: func(c *Ctx, s *Step) (any, error) { return hostOf(c.Host), nil },
+			Description: "the terminal app pal runs in (rex, herdr-app or none) and its session"},
 
 		{Name: "run.start", Run: runStart,
 			Description: "start a run configuration in its tab (no app: in the foreground, or detached with a log)",
@@ -167,6 +166,7 @@ func table(rows func(w *tabwriter.Writer)) string {
 }
 
 func spaceOpen(c *Ctx, s *Step) (any, error) {
+	c.warnIgnored()
 	var t core.Target
 	var err error
 	if s.Bool("dir") {
@@ -183,8 +183,7 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 		return nil, fmt.Errorf("--base: only for a new branch")
 	}
 	if a := s.Str("agent"); a != "" || so.Task != "" {
-		// the main checkout's config picks the default agent: the new worktree and its container may not exist yet
-		if so.Agent, so.AllowDirs, err = c.agentCommand(a, c.Main, s); err != nil {
+		if so.Agent, err = c.agentCommand(a, s); err != nil {
 			return nil, err
 		}
 	} else if s.Str("model") != "" || len(s.List("allow_dir")) > 0 {
@@ -213,29 +212,29 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 }
 
 // agentCommand is the words of the agent's command line: agent (a command such as "claude --verbose"; "" for the
-// default agent, as worktree's config decides), then the step's --model and --allow-dir (resolved like a --dir
-// target) in that agent's spelling; dirs are those --allow-dir folders, resolved.
-func (c *Ctx) agentCommand(agent, worktree string, s *Step) (words, dirs []string, err error) {
-	words = strings.Fields(agent)
+// default agent), then the step's --model and --allow-dir (resolved like a --dir target) in that agent's spelling.
+func (c *Ctx) agentCommand(agent string, s *Step) ([]string, error) {
+	words := strings.Fields(agent)
 	if len(words) == 0 {
-		a, err := defaultAgent(c.Main, worktree)
+		a, err := defaultAgent()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		words = []string{a}
 	}
+	var dirs []string
 	for _, d := range s.List("allow_dir") {
 		t, err := c.dirTarget(d)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		dirs = append(dirs, t.Key)
 	}
 	flags, err := host.AgentFlags(filepath.Base(words[0]), s.Str("model"), dirs)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return append(words, flags...), dirs, nil
+	return append(words, flags...), nil
 }
 
 // dirTarget is the directory p names (~/…, absolute, or relative to where pal started) as a target.
@@ -354,19 +353,13 @@ func spaceClose(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The sandbox container stops first, open space or not: closing the space can end this process.
-	_, main, _ := core.Locate(path)
-	sb, sbErr := sandbox.Load(main, path)
-	if sbErr == nil {
-		sbErr = sandbox.Stop(sb, main, path)
-	}
 	r := space.Result{Host: c.Host.Name(), Path: path, Main: c.Main}
 	id, err := c.Host.Find(path)
 	if err != nil || id == "" {
-		return r, errors.Join(sbErr, err)
+		return r, err
 	}
 	r.SpaceID = id
-	return r, errors.Join(sbErr, c.Host.Close(id))
+	return r, c.Host.Close(id)
 }
 
 // worktreePath is the top of the checkout key names: a directory (a worktree or the main checkout, also the default
@@ -438,6 +431,7 @@ func findRun(c *Ctx, s *Step) (run.Config, error) {
 }
 
 func runStart(c *Ctx, s *Step) (any, error) {
+	c.warnIgnored()
 	cfg, err := findRun(c, s)
 	if err != nil {
 		return nil, err
@@ -526,9 +520,8 @@ func runStop(c *Ctx, s *Step) (any, error) {
 // RunState is a run configuration and whether it runs, as run.list reports it.
 type RunState struct {
 	run.Config
-	Running bool   `json:"running"`
-	Port    int    `json:"port,omitempty"`
-	Address string `json:"address,omitempty"` // the sandbox container's, when it runs in one
+	Running bool `json:"running"`
+	Port    int  `json:"port,omitempty"`
 }
 
 // RunList is what run.list reports.
@@ -542,7 +535,7 @@ func (l RunList) Text() string {
 				state = "running"
 			}
 			if s.Port > 0 {
-				port = fmt.Sprintf("%s:%d", s.Address, s.Port)
+				port = fmt.Sprintf(":%d", s.Port)
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, state, port, s.Command)
 		}
@@ -555,56 +548,27 @@ func runList(c *Ctx, s *Step) (any, error) {
 		return nil, err
 	}
 	out := RunList{}
-	addr, err := run.Address(c.Worktree)
-	if err != nil {
-		return nil, err
-	}
 	for _, cfg := range cfgs {
-		on, err := run.Running(cfgs, cfg, c.Worktree)
-		if err != nil {
-			return nil, err
-		}
-		st := RunState{cfg, on, run.PortIn(cfg, c.Worktree), ""}
-		if st.Running {
-			st.Address = addr
-		}
-		out = append(out, st)
+		out = append(out, RunState{cfg, run.Running(cfgs, cfg, c.Worktree), run.PortIn(cfg, c.Worktree)})
 	}
 	return out, nil
 }
 
 func tabNew(c *Ctx, s *Step) (any, error) {
+	c.warnIgnored()
 	command := ""
-	t := c.terminals()
 	if s.Str("command") != "" {
-		var err error
-		command, err = core.SandboxLine(c.Main, c.Worktree, core.MainExports(c.Main)+" && "+s.Str("command"), run.HasTTY(t))
-		if err != nil {
-			return nil, err
-		}
+		command = core.MainExports(c.Main) + " && " + s.Str("command")
 	}
+	t := c.terminals()
 	if err := t.RunInTab(s.Str("label"), c.Worktree, command, false); err != nil {
 		return nil, err
 	}
 	return tabResult(t, s.Str("label")), nil
 }
 
-// defaultAgent is the agent a task without --agent goes to: the first of host.KnownAgents that is installed, in the
-// sandbox image when the main checkout's config has [sandbox] (see sandbox.Load), else on PATH. A config that can't be
-// read is an error, not the PATH agent: it may be a sandboxed one.
-func defaultAgent(main, worktree string) (string, error) {
-	sb, err := sandbox.Load(main, worktree)
-	if err != nil {
-		return "", err
-	}
-	if sb != nil {
-		a, err := host.AgentInImage(sb.Image)
-		if err == nil && a == "" {
-			err = fmt.Errorf("no agent in the sandbox image %s: pal starts %s, none of which is on its PATH",
-				sb.Image, strings.Join(host.KnownAgents, ", "))
-		}
-		return a, err
-	}
+// defaultAgent is the agent a task without --agent goes to: the first of host.KnownAgents that is installed.
+func defaultAgent() (string, error) {
 	if a := host.InstalledAgents(); len(a) > 0 {
 		return a[0], nil
 	}
@@ -612,7 +576,8 @@ func defaultAgent(main, worktree string) (string, error) {
 }
 
 func agentStart(c *Ctx, s *Step) (any, error) {
-	words, _, err := c.agentCommand(s.Str("agent"), c.Worktree, s)
+	c.warnIgnored()
+	words, err := c.agentCommand(s.Str("agent"), s)
 	if err != nil {
 		return nil, err
 	}
@@ -620,23 +585,8 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 	if label == "" {
 		label = filepath.Base(words[0])
 	}
-	sb, err := sandbox.Load(c.Main, c.Worktree)
-	if err != nil {
-		return nil, err
-	}
-	if err := core.SandboxIdentity(sb); err != nil { // before anything is typed: the agent would commit as someone else
-		return nil, err
-	}
+	command := core.ShellJoin(words)
 	t := host.TerminalsAt(c.Host, c.Worktree, c.Interactive) // the worktree's space, else the one pal runs in
-	argv, err := core.SandboxExec(c.Main, c.Worktree, words, run.HasTTY(t))
-	if err != nil {
-		return nil, err
-	}
-	claudeDir, err := sandbox.ClaudeDirOf(c.Main, c.Worktree)
-	if err != nil {
-		return nil, err
-	}
-	command := core.ShellJoin(argv)
 	task := s.Str("task")
 	var a host.Agents
 	if task != "" {
@@ -653,7 +603,7 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 		return nil, err
 	}
 	r := tabResult(t, label)
-	r.ID, r.ClaudeDir = id, claudeDir
+	r.ID = id
 	if task == "" {
 		return r, nil
 	}
@@ -693,8 +643,6 @@ type TabResult struct {
 	Log string `json:"log,omitempty"`
 	// agent.start with a task: the agent's status once it took the task
 	Status string `json:"status,omitempty"`
-	// agent.start in a sandboxed space: its Claude config dir on the host (see sandbox.ClaudeDir)
-	ClaudeDir string `json:"claude_dir,omitempty"`
 }
 
 func (r TabResult) Text() string {
@@ -787,7 +735,7 @@ func claudeList(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	targets, err := claude.NewTargets()
+	version, err := claude.InstalledVersion()
 	if err != nil {
 		return nil, err
 	}
@@ -798,10 +746,7 @@ func claudeList(c *Ctx, s *Step) (any, error) {
 	out := ClaudeList{}
 	for _, in := range ins {
 		action := "restart"
-		version, err := targets.For(in)
 		switch {
-		case err != nil:
-			action = "skip (" + err.Error() + ")"
 		case in.Version == version:
 			action = "current"
 		case in.Status != "idle":

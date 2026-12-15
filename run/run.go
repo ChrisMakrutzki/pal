@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/ChrisMakrutzki/pal/core"
-	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 type Config = core.RunConfig
@@ -91,17 +90,6 @@ type Terminals interface {
 	Read(label, dir string, lines int) (string, error)
 }
 
-// Headless is terminals that may run a command detached, without a terminal and so without a TTY.
-type Headless interface {
-	Headless() bool
-}
-
-// HasTTY reports whether what t runs has a terminal: all but Headless terminals that say they run detached.
-func HasTTY(t Terminals) bool {
-	h, ok := t.(Headless)
-	return !ok || !h.Headless()
-}
-
 // WorktreeRoot is the top of the worktree containing dir.
 func WorktreeRoot(dir string) string {
 	if out, err := core.Run(dir, "git", "rev-parse", "--show-toplevel"); err == nil {
@@ -153,111 +141,20 @@ func listening(port int) []int {
 	return pids
 }
 
-// procs is where servers are looked for: the host's processes, or a snapshot of a sandbox container's.
-type procs interface {
-	listening(port int) []int
-	cwdOf(pid int) string
-	parentOf(pid int) int
-	argsOf(pid int) string
-}
-
-type hostProcs struct{}
-
-func (hostProcs) listening(port int) []int { return listening(port) }
-func (hostProcs) cwdOf(pid int) string     { return cwdOf(pid) }
-func (hostProcs) parentOf(pid int) int     { return parentOf(pid) }
-func (hostProcs) argsOf(pid int) string {
-	out, _ := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
-	return string(out)
-}
-
-type boxProcs sandbox.Snapshot
-
-func (b boxProcs) listening(port int) []int {
-	var pids []int
-	for _, l := range b.Listeners {
-		if l.Port == port {
-			pids = append(pids, l.PID)
-		}
-	}
-	return pids
-}
-func (b boxProcs) cwdOf(pid int) string  { return b.Procs[pid].Cwd }
-func (b boxProcs) parentOf(pid int) int  { return b.Procs[pid].PPID }
-func (b boxProcs) argsOf(pid int) string { return b.Procs[pid].Args }
-
-// boxOf is the sandbox container of worktree dir's space, "" when dir isn't sandboxed: then its servers run on the
-// host. A config that can't be read is an error, not the host: it may be a sandboxed one.
-func boxOf(dir string) (string, error) {
-	main, worktree := core.ProjectRoot(dir), WorktreeRoot(dir)
-	c, err := sandbox.Load(main, worktree)
-	if err != nil || c == nil {
-		return "", err
-	}
-	return sandbox.Name(main, worktree), nil
-}
-
-// Sandboxed reports whether worktree dir is sandboxed: its servers run in its container, not on the host.
-func Sandboxed(dir string) (bool, error) {
-	box, err := boxOf(dir)
-	return box != "", err
-}
-
-// inBox is the address of the container name and a snapshot of what runs in it; nothing runs when it doesn't run.
-func inBox(name string) (ip string, s sandbox.Snapshot, err error) {
-	if ip, err = sandbox.Address(name); err != nil || ip == "" {
-		return "", s, err
-	}
-	s, err = sandbox.Look(name)
-	return ip, s, err
-}
-
-// look is where worktree dir's servers are looked for: its sandbox container, or the host.
-func look(dir string) (procs, error) {
-	box, err := boxOf(dir)
-	if err != nil {
-		return nil, err
-	}
-	if box == "" {
-		return hostProcs{}, nil
-	}
-	_, s, err := inBox(box)
-	return boxProcs(s), err
-}
-
-// Address is the address worktree dir's servers listen on when it is sandboxed and its container runs (they run in
-// the container), "" otherwise. A running container without an address is an error.
-func Address(dir string) (string, error) {
-	box, err := boxOf(dir)
-	if err != nil || box == "" {
-		return "", err
-	}
-	return sandbox.Address(box)
-}
-
-// Listeners are the pids listening on c's port in worktree dir: on the host, or in its sandbox container when dir is
-// sandboxed (pids there). A portFile port counts only when the listener runs in dir, since another worktree may have
-// taken it over meanwhile.
+// Listeners are the pids listening on c's port in worktree dir. A portFile port counts only when the listener runs
+// in dir, since another worktree may have taken it over meanwhile.
 func Listeners(c Config, dir string) []int {
-	p, err := look(dir)
-	if err != nil {
-		return nil
-	}
-	return listenersIn(p, c, dir)
-}
-
-func listenersIn(p procs, c Config, dir string) []int {
 	port := PortIn(c, dir)
 	if port == 0 {
 		return nil
 	}
-	pids := p.listening(port)
+	pids := listening(port)
 	if c.PortFile == "" {
 		return pids
 	}
 	var own []int
 	for _, pid := range pids {
-		if cwd := p.cwdOf(pid); cwd == dir || strings.HasPrefix(cwd, dir+"/") {
+		if cwd := cwdOf(pid); cwd == dir || strings.HasPrefix(cwd, dir+"/") {
 			own = append(own, pid)
 		}
 	}
@@ -282,29 +179,24 @@ func parentOf(pid int) int {
 
 // Running reports whether c runs in worktree dir. Configurations may share a port (Staging and Prod both serving
 // on the port in .dev-server-port), so a listener counts for the one of cfgs whose command its process or one of
-// its ancestors runs, and for all of them when none does (started by hand some other way). In a sandboxed worktree
-// it is an error when that can't be told: the config can't be read, or the running container can't be looked into.
-func Running(cfgs []Config, c Config, dir string) (bool, error) {
-	p, err := look(dir)
-	if err != nil {
-		return false, err
-	}
-	for _, pid := range listenersIn(p, c, dir) {
-		if o := owner(p, cfgs, pid); o == nil || o.Name == c.Name {
-			return true, nil
+// its ancestors runs, and for all of them when none does (started by hand some other way).
+func Running(cfgs []Config, c Config, dir string) bool {
+	for _, pid := range Listeners(c, dir) {
+		if o := owner(cfgs, pid); o == nil || o.Name == c.Name {
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 // owner is the configuration whose command the nearest of pid and its ancestors runs; the longest command wins
 // when several match, so "npm start" does not claim what "npm start -- --prod" runs.
-func owner(ps procs, cfgs []Config, pid int) *Config {
-	for p := pid; p > 1; p = ps.parentOf(p) {
-		args := ps.argsOf(p)
+func owner(cfgs []Config, pid int) *Config {
+	for p := pid; p > 1; p = parentOf(p) {
+		out, _ := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(p)).Output()
 		var best *Config
 		for i, c := range cfgs {
-			if strings.Contains(args, c.Command) && (best == nil || len(c.Command) > len(best.Command)) {
+			if strings.Contains(string(out), c.Command) && (best == nil || len(c.Command) > len(best.Command)) {
 				best = &cfgs[i]
 			}
 		}
@@ -316,24 +208,8 @@ func owner(ps procs, cfgs []Config, pid int) *Config {
 }
 
 // Stop interrupts what listens on c's port in worktree dir: ctrl+c in the terminal it runs in, SIGINT when it runs
-// in none. It waits up to ten seconds for the port to be free. In a sandboxed worktree it stops what listens in the
-// container, inside it (see StopIn); nothing runs there when the container doesn't.
+// in none. It waits up to ten seconds for the port to be free.
 func Stop(t Terminals, c Config, dir string) error {
-	box, err := boxOf(dir)
-	if err != nil {
-		return err
-	}
-	if box != "" {
-		if PortIn(c, dir) == 0 {
-			return nil // no port to stop it by: nothing to look for
-		}
-		ip, s, err := inBox(box)
-		if err != nil || ip == "" {
-			return err
-		}
-		on := func(s sandbox.Snapshot) []int { return listenersIn(boxProcs(s), c, dir) }
-		return stopInBox(box, ip, PortIn(c, dir), on(s), on)
-	}
 	pids := Listeners(c, dir)
 	if len(pids) == 0 {
 		return nil
@@ -369,49 +245,6 @@ func StopPort(t Terminals, port int) error {
 	return fmt.Errorf("port %d is still in use", port)
 }
 
-// boxWait is how long stopping in a sandbox container waits for the port to be free.
-var boxWait = 10 * time.Second
-
-// StopIn interrupts what listens on port in the sandbox container name, whose address is ip: SIGINT inside it, as
-// host pids and terminals don't map to its pids. The run tab is left alone; it closes when its server exits. It
-// waits up to ten seconds for the port to be free.
-func StopIn(name, ip string, port int) error {
-	s, err := sandbox.Look(name)
-	if err != nil {
-		return err
-	}
-	on := func(s sandbox.Snapshot) []int { return boxProcs(s).listening(port) }
-	return stopInBox(name, ip, port, on(s), on)
-}
-
-// stopInBox sends SIGINT to pids in the container name, then polls it until on finds no listener (or the container
-// stopped), up to boxWait. Failing to look into a container that still runs is an error.
-func stopInBox(name, ip string, port int, pids []int, on func(sandbox.Snapshot) []int) error {
-	if len(pids) == 0 {
-		return nil
-	}
-	for _, pid := range pids {
-		if err := sandbox.Interrupt(name, pid); err != nil {
-			return err
-		}
-	}
-	for deadline := time.Now().Add(boxWait); ; time.Sleep(500 * time.Millisecond) {
-		s, err := sandbox.Look(name)
-		if err != nil {
-			if ip, aerr := sandbox.Address(name); aerr == nil && ip == "" {
-				return nil // stopped meanwhile: nothing listens
-			}
-			return err
-		}
-		if len(on(s)) == 0 {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("port %s:%d is still in use", ip, port)
-		}
-	}
-}
-
 // interrupt presses ctrl+c in the terminal each pid runs in (found through its ancestors), and sends SIGINT to a
 // pid that runs in none.
 func interrupt(t Terminals, pids []int) error {
@@ -433,20 +266,17 @@ func interrupt(t Terminals, pids []int) error {
 	return nil
 }
 
-// Start runs c in its tab, in worktree dir (inside its container when it is sandboxed), after freeing its port. A
-// configuration with a port is a server: its tab closes when it stops. The tab shows the port: a port_file written by
-// an earlier run holds the port the command keeps; without one, Start waits up to portWait for the command to write it.
+// Start runs c in its tab, in worktree dir, after freeing its port. A configuration with a port is a server: its tab
+// closes when it stops. The tab shows the port: a port_file written by an earlier run holds the port the command
+// keeps; without one, Start waits up to portWait for the command to write it.
 func Start(t Terminals, c Config, dir string) error {
 	if err := Stop(t, c, dir); err != nil {
 		return err
 	}
 	port := PortIn(c, dir)
 	main := core.ProjectRoot(dir)
-	line, err := core.SandboxLine(main, dir, core.MainExports(main)+" && cd "+core.ShellQuote(dir)+" && "+c.Command, HasTTY(t))
-	if err != nil {
-		return err
-	}
-	if err := t.RunInTab(TabLabel(c), dir, line, HasPort(c)); err != nil {
+	if err := t.RunInTab(TabLabel(c), dir,
+		core.MainExports(main)+" && cd "+core.ShellQuote(dir)+" && "+c.Command, HasPort(c)); err != nil {
 		return err
 	}
 	if _, ok := t.(Relabeler); ok && port == 0 && c.PortFile != "" {

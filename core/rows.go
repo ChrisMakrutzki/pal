@@ -132,8 +132,7 @@ type Worktree struct {
 }
 
 // Worktrees lists main's linked worktrees, without the main checkout; a detached one has Branch "". It asks git in
-// main, which runs nothing inside the worktrees. A sandboxed worktree (one with a record) that git doesn't list at
-// its path had its git dir's back-pointer redirected from inside the sandbox: that is an error, not a list.
+// main, which runs nothing inside the worktrees.
 func Worktrees(main string) ([]Worktree, error) {
 	out, err := Run(main, "git", "worktree", "list", "--porcelain", "-z")
 	if err != nil {
@@ -166,26 +165,6 @@ func Worktrees(main string) ([]Worktree, error) {
 		}
 	}
 	flush()
-
-	rs, err := gitRecords()
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rs {
-		if !sameDir(r.Main, main) {
-			continue
-		}
-		if _, err := os.Lstat(r.Worktree); err != nil { // gone: nothing runs in it
-			continue
-		}
-		listed := false
-		for _, w := range ws {
-			listed = listed || sameDir(w.Path, r.Worktree)
-		}
-		if !listed {
-			return nil, fmt.Errorf("sandboxed worktree %s is not listed by git at its path: its git dir's gitdir was changed from inside the sandbox", r.Worktree)
-		}
-	}
 	return ws, nil
 }
 

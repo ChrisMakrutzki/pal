@@ -9,9 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
-	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 // AgentState is an agent as agent.list reports it.
@@ -24,8 +22,6 @@ type AgentState struct {
 	NeedsYou bool      `json:"needs_you,omitempty"`
 	Dir      string    `json:"dir,omitempty"`
 	Current  bool      `json:"current,omitempty"` // the terminal pal runs in
-	// ClaudeDir is the Claude config dir on the host of the sandboxed space Dir is in (see sandbox.ClaudeDir)
-	ClaudeDir string `json:"claude_dir,omitempty"`
 }
 
 // AgentResult is what agent.send and agent.wait report.
@@ -93,11 +89,9 @@ func agentList(c *Ctx, s *Step) (any, error) {
 		return nil, err
 	}
 	out := AgentList{}
-	lookup := claudeDirLookup()
 	for _, x := range ps {
-		cd := lookup(x.Dir)
 		out = append(out, AgentState{ID: x.ID, Label: placeLabel(x), Agent: x.Agent, Status: x.Status, Since: x.Since,
-			NeedsYou: x.NeedsYou(), Dir: x.Dir, Current: x.Current, ClaudeDir: cd})
+			NeedsYou: x.NeedsYou(), Dir: x.Dir, Current: x.Current})
 	}
 	dir := s.Str("dir")
 	if dir == "~" || strings.HasPrefix(dir, "~/") {
@@ -108,37 +102,6 @@ func agentList(c *Ctx, s *Step) (any, error) {
 		dir = filepath.Join(c.Dir, dir)
 	}
 	return filterAgents(out, dir, s.Str("label")), nil
-}
-
-// claudeDirOf is sandbox.ClaudeDirOf, a variable so tests can count calls.
-var claudeDirOf = sandbox.ClaudeDirOf
-
-// claudeDirLookup returns a function giving the Claude config dir of the sandboxed space a dir is in, "" when the dir
-// is empty, outside a repository, in a host space or in one whose config can't be read. It locates each dir once and
-// reads each space's config once, whatever folders of it the dirs are in.
-func claudeDirLookup() func(dir string) string {
-	type space struct{ main, worktree string }
-	byDir := map[string]string{}
-	bySpace := map[space]string{}
-	return func(dir string) string {
-		if dir == "" {
-			return ""
-		}
-		if cd, ok := byDir[dir]; ok {
-			return cd
-		}
-		cd := ""
-		if worktree, main, ok := core.Locate(dir); ok {
-			sp := space{main, worktree}
-			var seen bool
-			if cd, seen = bySpace[sp]; !seen {
-				cd, _ = claudeDirOf(main, worktree)
-				bySpace[sp] = cd
-			}
-		}
-		byDir[dir] = cd
-		return cd
-	}
 }
 
 // filterAgents keeps the agents in dir or below it and whose label contains label (any case); "" doesn't filter.
