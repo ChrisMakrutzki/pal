@@ -266,6 +266,25 @@ var gitSubcommands = map[string]bool{
 	"ls-files": true, "status": true, "diff": true, "fetch": true, "merge": true, "rebase": true, "stash": true,
 }
 
+// deniedGitOptions could run git in a submodule, or undo what pinned git inserts to keep it out of them.
+var deniedGitOptions = []string{
+	"--recurse-submodules", "--no-recurse-submodules", "--submodule", "--ignore-submodules", "--no-ignore-submodules",
+	"--autostash",
+}
+
+// deniedGitArg is whether a, an arg after the subcommand, is a long option that mentions submodules, starts with
+// --autostash, or is named by an abbreviation git may take for a denied option.
+func deniedGitArg(a string) bool {
+	if !strings.HasPrefix(a, "--") || a == "--" {
+		return false
+	}
+	if strings.Contains(a, "submodule") || strings.HasPrefix(a, "--autostash") {
+		return true
+	}
+	name, _, _ := strings.Cut(a, "=")
+	return slices.ContainsFunc(deniedGitOptions, func(o string) bool { return strings.HasPrefix(o, name) })
+}
+
 // gitArgs are git's args for a pinned run: leading -c pairs, then an allowed subcommand, with what keeps it out of
 // submodules inserted right after it. Anything that could run git in a submodule is refused.
 func gitArgs(r GitRecord, args []string) ([]string, error) {
@@ -287,10 +306,8 @@ func gitArgs(r GitRecord, args []string) ([]string, error) {
 		return nil, refused(sub, "pal doesn't run it there")
 	}
 	for _, a := range rest {
-		for _, p := range []string{"--recurse-submodules", "--submodule", "--ignore-submodules", "--autostash"} {
-			if strings.HasPrefix(a, p) {
-				return nil, refused(sub, a+" could run git in a submodule, under config its container can write")
-			}
+		if deniedGitArg(a) {
+			return nil, refused(sub, a+" could run git in a submodule, under config its container can write")
 		}
 	}
 	var insert string

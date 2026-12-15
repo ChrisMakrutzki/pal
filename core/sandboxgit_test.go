@@ -297,11 +297,23 @@ func TestCommandRefusesRecursing(t *testing.T) {
 		{"stash", "pop"}, {"stash", "apply"}, {"stash"}, {"stash", "push", "-q"}, {"stash", "-q"}, {"stash", "create"},
 		{"describe", "--dirty"}, {"submodule", "status"}, {"checkout", "main"},
 		{"ls-files", "--recurse-submodules"}, {"diff", "--submodule=diff"}, {"status", "--ignore-submodules=none"},
+		{"status", "--no-ignore-submodules"}, {"status", "--ignore-sub=none"}, {"status", "--no-ignore-sub"},
+		{"status", "--ignore-submodules=dirty", "--porcelain", "--no-ignore-submodules"},
+		{"diff", "--sub=log"}, {"fetch", "--recurse=yes"}, {"fetch", "--recurse-submodules-default=yes"},
+		{"rebase", "--auto", "main"},
 		{"-C", "/tmp", "status"},
 	} {
 		_, err := Run(r.w, "git", args...)
 		if name := args[0]; err == nil || !strings.Contains(err.Error(), "git "+name+" refused") {
 			t.Errorf("git %v: %v, want refused naming %s", args, err, name)
+		}
+		if r.fired() {
+			t.Errorf("git %v: the submodule's config ran on the host", args)
+		}
+	}
+	for _, args := range [][]string{{"status", "--porcelain"}, {"diff", "--name-only", "--"}, {"status", "--ignored", "--porcelain"}} {
+		if _, err := Run(r.w, "git", args...); err != nil {
+			t.Errorf("git %v: %v", args, err)
 		}
 		if r.fired() {
 			t.Errorf("git %v: the submodule's config ran on the host", args)
