@@ -60,22 +60,7 @@ func branchUpdate(c *Ctx, s *Step) (any, error) {
 		if both := overlap(git, onto); len(both) > 0 {
 			return nil, fmt.Errorf("uncommitted changes in files %s changed: %s; commit or stash them first", onto, strings.Join(both, ", "))
 		}
-		args := []string{"rebase", "--autostash", onto}
-		if rec, err := core.RecordFor(dir); err != nil {
-			return nil, err
-		} else if rec != nil {
-			// git stash, and so --autostash, diffs the worktree's submodules, which runs git in them under config the
-			// container can write
-			dirty, err := git("diff", "--name-only", "HEAD")
-			if err != nil {
-				return nil, err
-			}
-			if dirty != "" {
-				return nil, fmt.Errorf("uncommitted changes in %s: commit them first; pal can't stash them in a sandboxed worktree, since git stash could run git in a submodule there", strings.ReplaceAll(dirty, "\n", ", "))
-			}
-			args = []string{"rebase", onto}
-		}
-		if _, err := git(args...); err != nil {
+		if _, err := git("rebase", "--autostash", onto); err != nil {
 			_, _ = git("rebase", "--abort")
 			return nil, fmt.Errorf("rebasing %s onto %s has conflicts; nothing was changed: rebase in a terminal to resolve them", branch, onto)
 		}

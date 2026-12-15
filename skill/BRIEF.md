@@ -39,12 +39,12 @@ Then:
 pal -C MAIN space new <target> --agent claude --model <alias> --task "$(cat <brief>)" --no-focus --json
 ```
 
-`--no-focus` keeps the user where they are. `result` has `space_id`, `path`, `branch`, `created`, `claude_dir` (a sandboxed space's Claude config dir on the host; absent for a host space), and `warning` when the app could not be made to show a space or (plain terminal) could not start the agent.
+`--no-focus` keeps the user where they are. `result` has `space_id`, `path`, `branch`, `created`, and `warning` when the app could not be made to show a space or (plain terminal) could not start the agent.
 
 `created: false` means a space for that worktree was already open: the brief was not sent. Report the space and ask. Before handing over to an existing worktree, `git -C <path> status --short`: a dirty one, say so and ask.
 
 ## 5. Check and report
 
-The agent's own record says whether it took the brief: `jq -r 'select(.cwd=="<path>") | .status' ~/.claude/sessions/*.json` shows `busy` while it reads, then `idle` with its summary (for a sandboxed space the records are in `~/.local/state/pal/sandboxes/<container>/claude/sessions/`; `pal agent list --dir <path>` shows the status in either case). Still `idle` right after the start, or no record: the brief may not have been submitted; look at the space's terminal. Changes in `git -C <path> status --short` mean the agent ignored the wait instruction; say so.
+The agent's own record says whether it took the brief: `jq -r 'select(.cwd=="<path>") | .status' ~/.claude/sessions/*.json` shows `busy` while it reads, then `idle` with its summary. Still `idle` right after the start, or no record: the brief may not have been submitted; look at the space's terminal. Changes in `git -C <path> status --short` mean the agent ignored the wait instruction; say so.
 
 Report briefly: space, worktree path, branch, the model with a few words on why, one line on what the brief asks, and that the agent waits in its space for the user's go-ahead. Pass on any `warning` (Rex: Remote Control off in Rex → Settings → Rex Server). Then stop: the agent does the task.

@@ -29,59 +29,6 @@ func TestRemoveArgs(t *testing.T) {
 	}
 }
 
-// RemoveWithGit refuses a branch that starts with -, before it removes anything, and deletes others after --.
-func TestRemoveWithGitBranch(t *testing.T) {
-	r := newGitRepo(t)
-	err := RemoveWithGit(Worktree{Path: r.w, Branch: "-x", Main: r.m}, BranchDelete)
-	if err == nil || !strings.Contains(err.Error(), "-x") {
-		t.Errorf("branch -x: %v, want refused", err)
-	}
-	if out := gitT(t, r.m, "worktree", "list"); !strings.Contains(out, r.w) {
-		t.Errorf("branch -x: worktree gone:\n%s", out)
-	}
-
-	if err := RemoveWithGit(Worktree{Path: r.w, Branch: "feat", Main: r.m}, BranchDelete); err != nil {
-		t.Fatal(err)
-	}
-	if out := gitT(t, r.m, "worktree", "list"); strings.Contains(out, r.w) {
-		t.Errorf("worktree still listed:\n%s", out)
-	}
-	if out := gitT(t, r.m, "branch", "--list", "feat"); out != "" {
-		t.Errorf("branch feat left: %q", out)
-	}
-}
-
-// HeadBranch names only a branch HEAD points at in a regular file, without control characters.
-func TestHeadBranch(t *testing.T) {
-	dir := t.TempDir()
-	head := filepath.Join(dir, "HEAD")
-	for _, tc := range []struct{ data, want string }{
-		{"ref: refs/heads/feat\n", "feat"},
-		{"ref: refs/heads/feat \t\n", "feat"},
-		{"0123456789abcdef0123456789abcdef01234567\n", ""},
-		{"ref: refs/tags/v1\n", ""},
-		{"ref: refs/heads/a\x1b[2Jb\n", ""},
-		{"ref: refs/heads/a\nb\n", ""},
-	} {
-		if err := os.WriteFile(head, []byte(tc.data), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if got := HeadBranch(dir); got != tc.want {
-			t.Errorf("HEAD %q: %q, want %q", tc.data, got, tc.want)
-		}
-	}
-	os.Remove(head)
-	if got := HeadBranch(dir); got != "" {
-		t.Errorf("no HEAD: %q", got)
-	}
-	other := filepath.Join(dir, "other")
-	os.WriteFile(other, []byte("ref: refs/heads/feat\n"), 0o644)
-	os.Symlink(other, head)
-	if got := HeadBranch(dir); got != "" {
-		t.Errorf("symlinked HEAD: %q, want none", got)
-	}
-}
-
 func TestParseTarget(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	tests := []struct {

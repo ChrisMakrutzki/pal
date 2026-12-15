@@ -255,7 +255,7 @@ func runCandidates(c *Ctx, a Arg) ([]Candidate, error) {
 		if p := run.PortIn(cfg, c.Worktree); p > 0 {
 			d = fmt.Sprintf(":%d  %s", p, d)
 		}
-		if on, _ := run.Running(cfgs, cfg, c.Worktree); on {
+		if run.Running(cfgs, cfg, c.Worktree) {
 			d = "running  " + d
 		}
 		out = append(out, Candidate{Value: cfg.Name, Detail: d, Kind: "run"})

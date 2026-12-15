@@ -4,8 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -38,39 +36,13 @@ command = "y"
 	}
 }
 
-func TestSandboxConfig(t *testing.T) {
-	f := filepath.Join(t.TempDir(), "config.toml")
-	_ = os.WriteFile(f, []byte(`[sandbox]
-runtime = "apple"
-image = "ubuntu:24.04"
-cpus = 4
-memory = "8G"
-env = ["ANTHROPIC_API_KEY", "GH_TOKEN"]
-mounts = ["~/notes", "/opt/data"]
-`), 0o644)
-	c, err := ReadConfig(f)
-	want := SandboxConfig{Runtime: "apple", Image: "ubuntu:24.04", CPUs: 4, Memory: "8G",
-		Env: []string{"ANTHROPIC_API_KEY", "GH_TOKEN"}, Mounts: []string{"~/notes", "/opt/data"}}
-	if err != nil || c.Sandbox == nil || !reflect.DeepEqual(*c.Sandbox, want) {
-		t.Fatalf("got %+v %v", c.Sandbox, err)
-	}
-	_ = os.WriteFile(f, []byte("[sandbox]\n"), 0o644)
-	if c, err := ReadConfig(f); err != nil || c.Sandbox == nil {
-		t.Errorf("empty table: %+v %v, want an empty sandbox", c.Sandbox, err)
-	}
-	_ = os.WriteFile(f, []byte("issues_repo = \"o/r\"\n"), 0o644)
-	if c, err := ReadConfig(f); err != nil || c.Sandbox != nil {
-		t.Errorf("no table: %+v %v, want nil", c.Sandbox, err)
-	}
-}
-
 func TestConfigPathOnlyPal(t *testing.T) {
 	dir := t.TempDir()
 	legacy := filepath.Join(dir, ".wtspace", "config.toml")
 	os.MkdirAll(filepath.Dir(legacy), 0o755)
 	os.WriteFile(legacy, []byte("issues_repo = \"a/old\"\n"), 0o644)
-	if got, err := ConfigPath(dir); got != "" || err != nil {
-		t.Fatalf(".wtspace is no longer read: %q %v", got, err)
+	if got := ConfigPath(dir); got != "" {
+		t.Fatalf(".wtspace is no longer read: %q", got)
 	}
 	current := filepath.Join(dir, ConfigDir, "config.toml")
 	os.MkdirAll(filepath.Dir(current), 0o755)
@@ -80,87 +52,45 @@ func TestConfigPathOnlyPal(t *testing.T) {
 	}
 }
 
-// A worktree's own .pal is read only when the main checkout's config has no [sandbox], and never for [sandbox].
+// A worktree's own .pal/config.toml comes first; without one, the main checkout's.
 func TestConfigFileWorktree(t *testing.T) {
-	const sandboxed = "[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n"
-	write := func(f, s string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(f, []byte(s), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	dir := t.TempDir()
+	main, wt := filepath.Join(dir, "main"), filepath.Join(dir, "wt")
+	mainCfg, ownCfg := filepath.Join(main, ConfigDir, "config.toml"), filepath.Join(wt, ConfigDir, "config.toml")
+	os.MkdirAll(wt, 0o755)
+	if got := ConfigFile(wt, main); got != "" {
+		t.Errorf("none: %q", got)
 	}
-	type setup func(main, wt string)
-	mainCfg := func(cfg string) setup {
-		return func(main, _ string) { write(filepath.Join(main, ConfigDir, "config.toml"), cfg) }
+	os.MkdirAll(filepath.Dir(mainCfg), 0o755)
+	os.WriteFile(mainCfg, []byte("issues_repo = \"a/b\"\n"), 0o644)
+	if got := ConfigFile(wt, main); got != mainCfg {
+		t.Errorf("main only: %q, want %q", got, mainCfg)
 	}
-	ownCfg := func(cfg string) setup {
-		return func(_, wt string) { write(filepath.Join(wt, ConfigDir, "config.toml"), cfg) }
+	os.MkdirAll(filepath.Dir(ownCfg), 0o755)
+	os.WriteFile(ownCfg, []byte("issues_repo = \"o/r\"\n"), 0o644)
+	if got := ConfigFile(wt, main); got != ownCfg {
+		t.Errorf("own: %q, want %q", got, ownCfg)
 	}
-	linkTo := func(target func(main string) string) setup {
-		return func(main, wt string) {
-			if err := os.Symlink(target(main), filepath.Join(wt, ConfigDir)); err != nil {
-				t.Fatal(err)
-			}
-		}
+}
+
+// A table pal no longer reads changes nothing: the config still reads, and IgnoredTables warns about it.
+func TestConfigIgnoredTables(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(f, []byte("[sandbox]\nimage = \"x\"\n\n[[run]]\nname = \"web\"\ncommand = \"npm start\"\nport = 4200\n"), 0o644)
+	c, err := ReadConfig(f)
+	if err != nil || len(c.Run) != 1 || c.Run[0] != (RunConfig{Name: "web", Command: "npm start", Port: 4200}) {
+		t.Fatalf("ReadConfig: %+v %v", c, err)
 	}
-	ownLink := func(target string) setup {
-		return func(_, wt string) {
-			os.Mkdir(filepath.Join(wt, ConfigDir), 0o755)
-			if err := os.Symlink(target, filepath.Join(wt, ConfigDir, "config.toml")); err != nil {
-				t.Fatal(err)
-			}
-		}
+	want := ShortPath(f) + ": [sandbox] is no longer supported and is ignored: spaces, agents, run configurations and tab commands run on the host"
+	if got := IgnoredTables(f); len(got) != 1 || got[0] != want {
+		t.Errorf("IgnoredTables = %q, want %q", got, want)
 	}
-	shared := linkTo(func(main string) string { return filepath.Join(main, ConfigDir) })
-	elsewhere := func(main, wt string) {
-		other := filepath.Join(filepath.Dir(wt), "other")
-		write(filepath.Join(other, "config.toml"), "issues_repo = \"o/r\"\n")
-		linkTo(func(string) string { return other })(main, wt)
+	os.WriteFile(f, []byte("[[run]]\nname = \"web\"\ncommand = \"npm start\"\n"), 0o644)
+	if got := IgnoredTables(f); got != nil {
+		t.Errorf("without the table: %q", got)
 	}
-	for _, tc := range []struct {
-		name  string
-		setup []setup
-		want  string // "main", "worktree" or "" for no file
-		err   string // part of the error; "" for none
-	}{
-		{"sandboxed, linked", []setup{mainCfg(sandboxed), shared}, "main", ""},
-		{"sandboxed, no .pal", []setup{mainCfg(sandboxed)}, "main", ""},
-		{"sandboxed, own dir", []setup{mainCfg(sandboxed), ownCfg("issues_repo = \"o/r\"\n")}, "", "/.pal is not a link to "},
-		{"sandboxed, link elsewhere", []setup{mainCfg(sandboxed), elsewhere}, "", "/.pal is not a link to "},
-		{"not sandboxed, own config", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownCfg("issues_repo = \"o/r\"\n")}, "worktree", ""},
-		{"no main config, own config", []setup{ownCfg("issues_repo = \"o/r\"\n")}, "worktree", ""},
-		{"own .pal without config", []setup{mainCfg("issues_repo = \"a/b\"\n"), func(_, wt string) { os.Mkdir(filepath.Join(wt, ConfigDir), 0o755) }}, "main", ""},
-		{"not sandboxed, own [sandbox]", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownCfg(sandboxed)}, "", "[sandbox] is read only from the main checkout"},
-		{"not sandboxed, own broken", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownCfg("not = = toml\n")}, "", "config.toml"},
-		{"main broken", []setup{mainCfg("not = = toml\n"), ownCfg("issues_repo = \"o/r\"\n")}, "", "config.toml"},
-		{"not sandboxed, own config loop", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownLink("config.toml")}, "", "config.toml"},
-		{"own .pal is a file", []setup{mainCfg("issues_repo = \"a/b\"\n"), func(_, wt string) { write(filepath.Join(wt, ConfigDir), "") }}, "main", ""},
-		{"own config dangling link", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownLink("missing.toml")}, "main", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			main, wt := filepath.Join(dir, "main"), filepath.Join(dir, "wt")
-			os.Mkdir(main, 0o755)
-			os.Mkdir(wt, 0o755)
-			for _, s := range tc.setup {
-				s(main, wt)
-			}
-			got, err := ConfigFile(wt, main)
-			want := map[string]string{"main": filepath.Join(main, ConfigDir, "config.toml"),
-				"worktree": filepath.Join(wt, ConfigDir, "config.toml")}[tc.want]
-			if tc.err == "" && (err != nil || got != want) {
-				t.Errorf("got %q %v, want %q", got, err, want)
-			}
-			if tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err) || got != "") {
-				t.Errorf("got %q %v, want an error with %q", got, err, tc.err)
-			}
-			if strings.Contains(tc.err, ".pal is not a link") && !strings.Contains(err.Error(), ShortPath(filepath.Join(wt, ConfigDir))) {
-				t.Errorf("error doesn't name the worktree's .pal: %v", err)
-			}
-		})
+	if got := IgnoredTables(""); got != nil {
+		t.Errorf("no file: %q", got)
 	}
 }
 

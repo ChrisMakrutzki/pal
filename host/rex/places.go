@@ -3,14 +3,12 @@ package rex
 import (
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ChrisMakrutzki/pal/host"
 	"github.com/ChrisMakrutzki/pal/host/internal/kit"
-	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 // places are every terminal block of every session's tiled layers (a floating layer is a popup, such as pal's
@@ -74,7 +72,11 @@ func (places) Places() ([]host.Place, error) {
 						if proc.Foreground.Cwd != "" {
 							p.Dir = proc.Foreground.Cwd
 						}
-						p.Agent, p.Status, p.Since = agentIn(proc.Foreground.PID, proc.Foreground.Name)
+						if st, since := kit.ClaudeStatus(proc.Foreground.PID); st != "" {
+							p.Agent, p.Status, p.Since = "claude", st, since
+						} else {
+							p.Agent = foregroundAgent(proc.Foreground.PID, proc.Foreground.Name) // no status of its own
+						}
 					}
 					out = append(out, p)
 				}
@@ -155,8 +157,9 @@ func (places) Status(id string) (string, error) {
 	if err := rexAPI(&proc, session, "block.method", map[string]any{"block_id": block, "method": "process"}); err != nil {
 		return "", err
 	}
-	a, st, _ := agentIn(proc.Foreground.PID, proc.Foreground.Name)
+	st, _ := kit.ClaudeStatus(proc.Foreground.PID)
 	if st == "" {
+		a := foregroundAgent(proc.Foreground.PID, proc.Foreground.Name)
 		if a == "claude" { // up, but no session record yet: not ready, unlike an agent Rex can never read
 			return "", fmt.Errorf("claude in %s is starting", id)
 		}
@@ -173,24 +176,6 @@ type noStatus string
 
 func (e noStatus) Error() string { return string(e) }
 func (e noStatus) Unwrap() error { return host.ErrNoStatus }
-
-// agentIn is the agent in a block's foreground (pid, named name) and, for a claude with a session record, its
-// status and since when. The record is the host's for pid; for a container exec into one of pal's sandboxes (only a
-// foreground named container is asked), the one ExecOf finds in the sandbox's Claude config dir.
-func agentIn(pid int, name string) (agent, status string, since time.Time) {
-	if st, since := kit.ClaudeStatus(pid); st != "" {
-		return "claude", st, since
-	}
-	if filepath.Base(name) != "container" {
-		return foregroundAgent(pid, name), "", time.Time{} // no status of its own
-	}
-	e, ok := sandbox.ExecOf(pid)
-	if !ok || e.Record == "" {
-		return e.Agent, "", time.Time{} // a claude without a record yet is starting
-	}
-	status, since = kit.RecordStatus(e.Record)
-	return e.Agent, status, since
-}
 
 // foregroundAgent is the known agent (claude, codex, pi) that the foreground program pid named name runs, or "".
 // Only a script runtime's command line is read, so a shell costs nothing.

@@ -63,9 +63,6 @@ func (t *NoneTerminals) RunInTab(label, dir, command string, closeOnExit bool) e
 	return cmd.Process.Release()
 }
 
-// Headless reports whether RunInTab runs detached, without a TTY.
-func (t *NoneTerminals) Headless() bool { return !t.Foreground }
-
 // Detached is the pid and log of the command RunInTab started in the background.
 func (t *NoneTerminals) Detached() (int, string) { return t.PID, t.Log }
 

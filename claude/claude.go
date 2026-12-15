@@ -1,8 +1,6 @@
 // Package claude finds the Claude Code instances running in a terminal app and restarts them on a new version,
 // resuming their conversations. Claude keeps a record of each running instance in ~/.claude/sessions/<pid>.json (or
-// $CLAUDE_CONFIG_DIR/sessions); the terminal apps say which of their terminals runs which pid, and type into it. A
-// claude in one of pal's sandboxes runs behind container exec and keeps its record in the sandbox's Claude config dir
-// (see sandbox.ExecOf).
+// $CLAUDE_CONFIG_DIR/sessions); the terminal apps say which of their terminals runs which pid, and type into it.
 package claude
 
 import (
@@ -17,7 +15,6 @@ import (
 
 	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
-	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 // Terminals is one terminal app: what runs in the foreground of its terminals, and typing a line into one.
@@ -36,7 +33,6 @@ type Instance struct {
 	Version   string    `json:"version"`
 	Cwd       string    `json:"cwd"`
 	Name      string    `json:"name"`
-	Container string    `json:"container,omitempty"` // the sandbox it runs in, "" on the host; PID is then the VM's
 }
 
 // Label names the instance in reports.
@@ -68,23 +64,14 @@ func Find(app Terminals) ([]Instance, error) {
 	}
 	var out []Instance
 	for _, fg := range fgs {
-		in := Instance{App: app, Terminal: fg.Terminal}
-		container := ""
 		b, err := os.ReadFile(filepath.Join(core.ClaudeDir(), "sessions", fmt.Sprintf("%d.json", fg.PID)))
-		if err != nil { // not claude on the host, or one too old to keep a record; maybe one in a sandbox
-			e, ok := sandbox.ExecOf(fg.PID)
-			if !ok || e.Record == "" {
-				continue
-			}
-			if b, err = sandbox.ReadRecord(e.Record); err != nil {
-				continue
-			}
-			container = e.Container
+		if err != nil {
+			continue // not claude, or one too old to keep a record
 		}
-		if json.Unmarshal(b, &in) != nil || !validSessionID(in.SessionID) || container == "" && in.PID != fg.PID {
+		in := Instance{App: app, Terminal: fg.Terminal}
+		if json.Unmarshal(b, &in) != nil || !validSessionID(in.SessionID) || in.PID != fg.PID {
 			continue
 		}
-		in.Container = container // after decoding: a sandbox's record is written in its container, and may name one
 		out = append(out, in)
 	}
 	return out, nil
@@ -107,18 +94,14 @@ func validSessionID(id string) bool {
 }
 
 // Restart ends the instance and starts claude again in its terminal on the same conversation. It waits up to ten
-// seconds for the old process to exit. A claude in a sandbox is signalled through container exec, never on the host,
-// and started again through it.
+// seconds for the old process to exit.
 func Restart(in Instance) error {
-	line, err := restartLine(in) // first: one that can't be restarted isn't stopped
-	if err != nil {
-		return err
-	}
-	if err := signal(in, "TERM"); err != nil {
+	line := restartLine(in)
+	if err := syscall.Kill(in.PID, syscall.SIGTERM); err != nil {
 		return fmt.Errorf("stop claude %d: %v", in.PID, err)
 	}
 	for i := 0; ; i++ {
-		if signal(in, "0") != nil {
+		if syscall.Kill(in.PID, 0) != nil {
 			break
 		}
 		if i == 40 {
@@ -130,109 +113,18 @@ func Restart(in Instance) error {
 	return in.App.TypeLine(in.Terminal, line)
 }
 
-// signal sends sig (TERM or 0) to the instance: in its container when it runs in one, else on the host.
-func signal(in Instance, sig string) error {
-	if in.Container != "" {
-		return sandbox.Signal(in.Container, in.PID, sig)
+// restartLine is the line that starts the instance again: claude, resuming the conversation when it was saved.
+func restartLine(in Instance) string {
+	if !hasTranscript(in.SessionID) { // a conversation without messages has nothing to resume
+		return "claude"
 	}
-	if sig == "TERM" {
-		return syscall.Kill(in.PID, syscall.SIGTERM)
-	}
-	return syscall.Kill(in.PID, 0)
+	return "claude " + core.ShellJoin([]string{"--resume", in.SessionID}) // claude bare, so the user's alias for it still applies
 }
 
-// restartLine is the line that starts the instance again: claude, resuming the conversation when it was saved, and for
-// one in a sandbox, wrapped in container exec for the worktree of its sandbox's record (see core.GitRecord), or for a
-// space on a main checkout the checkout of its record (core.CheckoutRecordPath), which its cwd must lie in. The cwd
-// comes from the container's session record, so no git runs there to find the worktree; a sandbox without a record
-// (one opened before records) is refused.
-func restartLine(in Instance) (string, error) {
-	argv := []string{"claude"}
-	if hasTranscript(in) { // a conversation without messages has nothing to resume
-		argv = append(argv, "--resume", in.SessionID)
-	}
-	if in.Container == "" {
-		if len(argv) == 1 {
-			return argv[0], nil
-		}
-		return argv[0] + " " + core.ShellJoin(argv[1:]), nil // claude bare, so the user's alias for it still applies
-	}
-	rec, err := core.ReadGitRecord(in.Container)
-	if err != nil {
-		return "", fmt.Errorf("claude %d in %s: %w", in.PID, in.Container, err)
-	}
-	var main, worktree string
-	if rec != nil {
-		main, worktree = rec.Main, rec.Worktree
-	} else {
-		if main, err = core.ReadCheckoutRecord(in.Container); err != nil {
-			return "", fmt.Errorf("claude %d in %s: %w", in.PID, in.Container, err)
-		}
-		if main == "" {
-			return "", fmt.Errorf("claude %d in %s: its sandbox has no record of its worktree (%s or %s): reopen the space",
-				in.PID, in.Container, core.GitRecordPath(in.Container), core.CheckoutRecordPath(in.Container))
-		}
-		worktree = main
-	}
-	if !core.Within(in.Cwd, worktree) {
-		return "", fmt.Errorf("claude %d in %s: %s is no worktree of that sandbox", in.PID, in.Container, in.Cwd)
-	}
-	words, err := core.SandboxExec(main, worktree, argv, true)
-	if err != nil {
-		return "", err
-	}
-	if len(words) == len(argv) {
-		return "", fmt.Errorf("claude %d in %s: %s has no [sandbox]", in.PID, in.Container, worktree)
-	}
-	return core.ShellJoin(words), nil
-}
-
-// hasTranscript reports whether the instance's conversation was saved: <config dir>/projects/<project>/<id>.jsonl,
-// in the host's Claude config dir or its sandbox's.
-func hasTranscript(in Instance) bool {
-	dir := core.ClaudeDir()
-	if in.Container != "" {
-		dir = sandbox.ClaudeDir(in.Container)
-	}
-	m, _ := filepath.Glob(filepath.Join(dir, "projects", "*", in.SessionID+".jsonl"))
+// hasTranscript reports whether the conversation was saved: <config dir>/projects/<project>/<id>.jsonl.
+func hasTranscript(id string) bool {
+	m, _ := filepath.Glob(filepath.Join(core.ClaudeDir(), "projects", "*", id+".jsonl"))
 	return len(m) > 0
-}
-
-// Targets are the versions instances should run: the host's installed claude, and for one in a sandbox the claude
-// installed in its container, asked once per container.
-type Targets struct {
-	Host  string
-	boxes map[string]target
-}
-
-type target struct {
-	version string
-	err     error
-}
-
-// installed is InstalledVersion; a variable so tests needn't have claude.
-var installed = InstalledVersion
-
-// NewTargets asks the host's installed version.
-func NewTargets() (*Targets, error) {
-	v, err := installed()
-	if err != nil {
-		return nil, err
-	}
-	return &Targets{Host: v, boxes: map[string]target{}}, nil
-}
-
-// For is the version in should run; an error when its container's claude can't be asked.
-func (t *Targets) For(in Instance) (string, error) {
-	if in.Container == "" {
-		return t.Host, nil
-	}
-	tg, ok := t.boxes[in.Container]
-	if !ok {
-		tg.version, tg.err = sandbox.ClaudeVersion(in.Container)
-		t.boxes[in.Container] = tg
-	}
-	return tg.version, tg.err
 }
 
 // Report is what RestartOutdated did.
@@ -261,10 +153,10 @@ func (r Report) String() string {
 	return b.String()
 }
 
-// RestartOutdated restarts the app's idle instances that run another version than the installed one (for one in a
-// sandbox, its container's). Busy ones are left alone, so no running work is cut off.
+// RestartOutdated restarts the app's idle instances that run another version than the installed one. Busy ones are
+// left alone, so no running work is cut off.
 func RestartOutdated(app Terminals) (Report, error) {
-	targets, err := NewTargets()
+	version, err := InstalledVersion()
 	if err != nil {
 		return Report{}, err
 	}
@@ -272,12 +164,9 @@ func RestartOutdated(app Terminals) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	r := Report{Version: targets.Host}
+	r := Report{Version: version}
 	for _, in := range ins {
-		version, err := targets.For(in)
 		switch {
-		case err != nil:
-			r.Failed = append(r.Failed, in.Label()+": "+err.Error())
 		case in.Version == version:
 		case in.Status != "idle":
 			r.Skipped = append(r.Skipped, in.Label()+" ("+in.Status+")")

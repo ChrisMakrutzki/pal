@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
-	"time"
 )
 
 func TestShellQuote(t *testing.T) {
@@ -81,55 +79,5 @@ func TestClaudeStatusInClaudeConfigDir(t *testing.T) {
 	}
 	if got, _ := ClaudeStatus(7); got != "working" {
 		t.Errorf("from $CLAUDE_CONFIG_DIR: %q, want working", got)
-	}
-}
-
-func TestRecordStatus(t *testing.T) {
-	dir := t.TempDir()
-	for recorded, want := range map[string]string{"busy": "working", "waiting": "blocked", "idle": "idle"} {
-		path := filepath.Join(dir, recorded+".json")
-		b := []byte(`{"status":"` + recorded + `","statusUpdatedAt":1700000000000}`)
-		if err := os.WriteFile(path, b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		got, since := RecordStatus(path)
-		if got != want || !since.Equal(time.UnixMilli(1700000000000)) {
-			t.Errorf("%s: %q since %v, want %q", recorded, got, since, want)
-		}
-	}
-	if got, _ := RecordStatus(filepath.Join(dir, "none.json")); got != "" {
-		t.Errorf("unreadable: %q", got)
-	}
-}
-
-// A record is read only as a small regular file: no symlink, FIFO or device, nothing over 64 KiB.
-func TestReadRecord(t *testing.T) {
-	dir := t.TempDir()
-	ok := filepath.Join(dir, "ok.json")
-	if err := os.WriteFile(ok, []byte(`{"status":"idle"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := ReadRecord(ok); err != nil || string(b) != `{"status":"idle"}` {
-		t.Errorf("regular: %q %v", b, err)
-	}
-	link := filepath.Join(dir, "link.json")
-	if err := os.Symlink(ok, link); err != nil {
-		t.Fatal(err)
-	}
-	fifo := filepath.Join(dir, "fifo.json")
-	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	big := filepath.Join(dir, "big.json")
-	if err := os.WriteFile(big, make([]byte, maxRecord+1), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{link, fifo, big, "/dev/zero"} {
-		if _, err := ReadRecord(p); err == nil {
-			t.Errorf("%s: read", p)
-		}
-	}
-	if st, _ := RecordStatus(link); st != "" {
-		t.Errorf("status through a link: %q", st)
 	}
 }

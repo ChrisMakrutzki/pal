@@ -17,7 +17,7 @@ import (
 //
 //	built-in                              Builtins
 //	user     ~/.config/pal/commands/*.toml
-//	project  .pal/config.toml of the main checkout (or the worktree's own, see core.ConfigFile)
+//	project  .pal/config.toml of the worktree (else of the main checkout)
 //
 // Both files hold [[commands]] tables:
 //
@@ -189,6 +189,9 @@ func readCommands(file, source string) ([]Command, []Action, []string) {
 	if md.IsDefined("actions") {
 		warns = append(warns, core.ShortPath(file)+": [[actions]] are no longer read: write each as a [[commands]] table")
 	}
+	if source == "project" {
+		warns = append(warns, core.IgnoredTables(file)...)
+	}
 	for i, c := range f.Commands {
 		c.Source = source
 		if err := check(c); err != nil {
@@ -296,8 +299,6 @@ func Load(c *Ctx) *Registry {
 		r.Add(cs...)
 		r.AddKeys(keys...)
 		r.Warnings = append(r.Warnings, warns...)
-	} else if c.configErr != nil { // the config refused (a file that can't be read warns through readCommands)
-		r.Warnings = append(r.Warnings, c.configErr.Error())
 	}
 	r.Hide(c)
 	return r

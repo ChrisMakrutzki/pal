@@ -6,7 +6,7 @@ Shuts down a worktree's space, removes the worktree behind it and deletes its lo
 
 ## 1. Target
 
-Input is optional: a worktree path, a branch, a PR or issue number (matches branches like `*-#42` and worktree dirs like `*-pr-123-*`), or a space name (without the 🔒 a sandboxed space shows in front of it). None: the worktree of the current directory. Resolve it to one linked worktree of `MAIN` with `wt -C MAIN list`; several matches: list them and stop. `MAIN` itself, or a directory that is no linked worktree, has nothing to clean up: say so and stop.
+Input is optional: a worktree path, a branch, a PR or issue number (matches branches like `*-#42` and worktree dirs like `*-pr-123-*`), or a space name. None: the worktree of the current directory. Resolve it to one linked worktree of `MAIN` with `wt -C MAIN list`; several matches: list them and stop. `MAIN` itself, or a directory that is no linked worktree, has nothing to clean up: say so and stop.
 
 The worktree of the current directory is this session's own space: closing it ends this session. The report then goes out before the teardown command, which runs last.
 
@@ -21,8 +21,6 @@ git -C <path> log --oneline @{upstream}..HEAD    # unpushed; without an upstream
 gh pr list --head <branch> --state all --json number,state,mergedAt,url
 jq -r 'select(.cwd=="<path>") | "\(.pid) \(.status)"' ~/.claude/sessions/*.json   # agents in the worktree
 ```
-
-For a sandboxed space the agents' records are in `~/.local/state/pal/sandboxes/<container>/claude/sessions/`; `pal agent list --dir <path>` shows the agent's status in either case.
 
 Classify:
 
