@@ -65,6 +65,24 @@ func TestSandboxBrokenConfig(t *testing.T) {
 	check("SandboxLine", err)
 }
 
+// A worktree's own config.toml that can't be checked (here a symlink loop) is an error, not "no own config": it may
+// hold [sandbox].
+func TestSandboxOfOwnConfigUnreadable(t *testing.T) {
+	main, wt := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(wt, ConfigDir), 0o755)
+	if err := os.Symlink("config.toml", filepath.Join(wt, ConfigDir, "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "can't tell whether the worktree is sandboxed: "
+	sb, err := SandboxOf(main, wt)
+	if sb != nil || err == nil || !strings.HasPrefix(err.Error(), prefix) || !strings.Contains(err.Error(), "config.toml") {
+		t.Errorf("SandboxOf: %+v %v", sb, err)
+	}
+	if got, err := SandboxExec(main, wt, []string{"claude"}, true); err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Errorf("SandboxExec: %q %v", got, err)
+	}
+}
+
 // [sandbox] comes only from the main checkout: a worktree's own .pal can't change it, and one with [sandbox] where the
 // main checkout has none stops agents and lines rather than running them on the host.
 func TestSandboxOfMainOnly(t *testing.T) {
