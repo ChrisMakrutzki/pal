@@ -1,6 +1,7 @@
 package space
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -140,6 +141,37 @@ func TestOpenSandbox(t *testing.T) {
 	if want := "🔒 " + filepath.Base(f.worktree); sp.Name != want {
 		t.Errorf("space name %q, want %q", sp.Name, want)
 	}
+	if want := sandbox.ClaudeDir(sandbox.Name(f.main, f.worktree)); r.ClaudeDir != want {
+		t.Errorf("claude dir %q, want %q", r.ClaudeDir, want)
+	}
+	if b, _ := json.Marshal(r); !strings.Contains(string(b), `"claude_dir"`) {
+		t.Errorf("JSON %s has no claude_dir", b)
+	}
+
+	// an open space is only focused, with or without showing it, and still reports its claude dir
+	for _, o := range []Options{{}, {NoFocus: true}} {
+		f = setup(t, withSandbox, "", "")
+		r, err = Open(recHost{log: f.log, id: "s9"}, f.main, core.Target{Kind: "path", Key: f.worktree}, o, nil)
+		if err != nil || r.Created || r.SpaceID != "s9" {
+			t.Fatalf("focus %+v: %+v %v", o, r, err)
+		}
+		want := []string{"focus"} // no container calls
+		if o.NoFocus {
+			want = []string{}
+		}
+		if !reflect.DeepEqual(*f.log, want) {
+			t.Errorf("focus %+v: calls %q, want %q", o, *f.log, want)
+		}
+		if want := sandbox.ClaudeDir(sandbox.Name(f.main, f.worktree)); r.ClaudeDir != want {
+			t.Errorf("focus %+v: claude dir %q, want %q", o, r.ClaudeDir, want)
+		}
+	}
+
+	// a config that can't be read doesn't fail a focus: it leaves the claude dir out
+	f = setup(t, "not = = toml\n", "", "")
+	if r, err := Open(recHost{log: f.log, id: "s9"}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil); err != nil || r.ClaudeDir != "" {
+		t.Errorf("focus, broken config: %+v %v", r, err)
+	}
 
 	f = setup(t, withSandbox, "", "run")
 	if _, err := Open(recHost{log: f.log}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil); err == nil || !strings.Contains(err.Error(), "boom") {
@@ -150,7 +182,7 @@ func TestOpenSandbox(t *testing.T) {
 	}
 
 	f = setup(t, "issues_repo = \"o/r\"\n", "", "")
-	if _, err := Open(recHost{log: f.log, spec: &sp}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil); err != nil {
+	if r, err = Open(recHost{log: f.log, spec: &sp}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"create"}; !reflect.DeepEqual(*f.log, want) {
@@ -158,6 +190,12 @@ func TestOpenSandbox(t *testing.T) {
 	}
 	if want := filepath.Base(f.worktree); sp.Name != want {
 		t.Errorf("no sandbox: space name %q, want %q", sp.Name, want)
+	}
+	if r.ClaudeDir != "" {
+		t.Errorf("no sandbox: claude dir %q", r.ClaudeDir)
+	}
+	if b, _ := json.Marshal(r); strings.Contains(string(b), `"claude_dir"`) {
+		t.Errorf("no sandbox: JSON %s", b)
 	}
 }
 

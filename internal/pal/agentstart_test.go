@@ -1,10 +1,14 @@
 package pal
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 // appFake is an app whose tabs record what is typed into them and whose agent in tab "claude" (terminal b7) reports
@@ -86,6 +90,7 @@ func TestAgentStartSendsTheTaskOnceUp(t *testing.T) {
 func TestAgentStartInSandbox(t *testing.T) {
 	defer func(p, s time.Duration) { host.StatusPoll, host.ReadySettle = p, s }(host.StatusPoll, host.ReadySettle)
 	host.StatusPoll, host.ReadySettle = time.Millisecond, time.Millisecond
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	for _, config := range []string{withSandbox, ""} {
 		f := &appFake{agent: agentFake{statuses: []string{"", "idle", "working"}, sent: map[string]string{}}}
 		c := repoCtx(t, f, config)
@@ -93,12 +98,19 @@ func TestAgentStartInSandbox(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "'claude' '--model' 'X'"
+		want, wantDir := "'claude' '--model' 'X'", ""
 		if config != "" {
-			want = inBox(c) + want
+			want, wantDir = inBox(c)+want, sandbox.ClaudeDir(core.SandboxName(c.Main, c.Worktree))
 		}
-		if r := res.(TabResult); len(f.typed) != 1 || f.typed[0] != want || r.Tab != "claude" || f.agent.sent["b7"] != "hi" {
+		r := res.(TabResult)
+		if len(f.typed) != 1 || f.typed[0] != want || r.Tab != "claude" || f.agent.sent["b7"] != "hi" {
 			t.Errorf("%q: typed %q, sent %q, result %+v; want %q", config, f.typed, f.agent.sent, r, want)
+		}
+		if r.ClaudeDir != wantDir {
+			t.Errorf("%q: claude dir %q, want %q", config, r.ClaudeDir, wantDir)
+		}
+		if b, _ := json.Marshal(r); strings.Contains(string(b), `"claude_dir"`) != (config != "") {
+			t.Errorf("%q: JSON %s", config, b)
 		}
 	}
 }

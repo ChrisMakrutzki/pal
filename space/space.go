@@ -39,6 +39,8 @@ type Result struct {
 	Removed bool   `json:"removed,omitempty"`
 	Closed  bool   `json:"closed,omitempty"`  // the removed worktree's space was closed
 	Warning string `json:"warning,omitempty"` // the space is there, but something went not quite as asked: e.g. showing it failed
+	// ClaudeDir is a sandboxed space's Claude config dir on the host (see sandbox.ClaudeDir); only Open sets it
+	ClaudeDir string `json:"claude_dir,omitempty"`
 }
 
 // Text is the result for a person.
@@ -110,6 +112,7 @@ func Open(h host.Host, dir string, t core.Target, o Options, step func(string)) 
 	}
 	if id != "" {
 		r.SpaceID = id
+		r.ClaudeDir, _ = sandbox.ClaudeDirOf(w.Main, w.Path) // a config that can't be read leaves it out, not fails the focus
 		if o.NoFocus {
 			return r, nil
 		}
@@ -134,6 +137,7 @@ func Open(h host.Host, dir string, t core.Target, o Options, step func(string)) 
 			return r, err
 		}
 		sp.Name = sandboxMark + sp.Name
+		r.ClaudeDir = sandbox.ClaudeDir(sandbox.Name(w.Main, w.Path))
 	}
 	r.SpaceID, err = h.Create(sp)
 	err = r.shown(err)

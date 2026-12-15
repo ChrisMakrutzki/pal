@@ -9,7 +9,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 // AgentState is an agent as agent.list reports it.
@@ -22,6 +24,8 @@ type AgentState struct {
 	NeedsYou bool      `json:"needs_you,omitempty"`
 	Dir      string    `json:"dir,omitempty"`
 	Current  bool      `json:"current,omitempty"` // the terminal pal runs in
+	// ClaudeDir is the Claude config dir on the host of the sandboxed space Dir is in (see sandbox.ClaudeDir)
+	ClaudeDir string `json:"claude_dir,omitempty"`
 }
 
 // AgentResult is what agent.send and agent.wait report.
@@ -89,9 +93,15 @@ func agentList(c *Ctx, s *Step) (any, error) {
 		return nil, err
 	}
 	out := AgentList{}
+	claudeDirs := map[string]string{} // by dir, so each space is looked up once
 	for _, x := range ps {
+		cd, ok := claudeDirs[x.Dir]
+		if !ok {
+			cd = claudeDirIn(x.Dir)
+			claudeDirs[x.Dir] = cd
+		}
 		out = append(out, AgentState{ID: x.ID, Label: placeLabel(x), Agent: x.Agent, Status: x.Status, Since: x.Since,
-			NeedsYou: x.NeedsYou(), Dir: x.Dir, Current: x.Current})
+			NeedsYou: x.NeedsYou(), Dir: x.Dir, Current: x.Current, ClaudeDir: cd})
 	}
 	dir := s.Str("dir")
 	if dir == "~" || strings.HasPrefix(dir, "~/") {
@@ -102,6 +112,20 @@ func agentList(c *Ctx, s *Step) (any, error) {
 		dir = filepath.Join(c.Dir, dir)
 	}
 	return filterAgents(out, dir, s.Str("label")), nil
+}
+
+// claudeDirIn is the Claude config dir of the sandboxed space dir is in, "" when dir is empty, outside a repository,
+// in a host space or in one whose config can't be read.
+func claudeDirIn(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	worktree, main, ok := core.Locate(dir)
+	if !ok {
+		return ""
+	}
+	cd, _ := sandbox.ClaudeDirOf(main, worktree)
+	return cd
 }
 
 // filterAgents keeps the agents in dir or below it and whose label contains label (any case); "" doesn't filter.
