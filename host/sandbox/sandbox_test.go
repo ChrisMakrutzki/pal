@@ -198,6 +198,45 @@ func TestMounts(t *testing.T) {
 	}
 }
 
+// A main checkout reached through a symlinked ancestor shows its .git and .pal at the path as given, where the
+// read-only mounts go.
+func TestMountsSymlinkedMain(t *testing.T) {
+	root, _, _ := repo(t)
+	lnk := filepath.Join(root, "lnk")
+	if err := os.Symlink(root, lnk); err != nil {
+		t.Fatal(err)
+	}
+	m := filepath.Join(lnk, "main")
+	got, err := Mounts(&core.SandboxConfig{}, m, m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Mount{rw(m), ro(filepath.Join(m, ".git")), ro(filepath.Join(m, core.ConfigDir))}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Mounts = %v, want %v", got, want)
+	}
+
+	// an allow-dir through another alias shows .git and .pal where no read-only mount covers them
+	alias := filepath.Join(root, "alias2")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Mounts(&core.SandboxConfig{}, m, m, []string{alias}); err == nil || !strings.Contains(err.Error(), "where no read-only mount covers it") {
+		t.Errorf("allow-dir through another alias: %v", err)
+	}
+
+	// a .pal link is still refused through the symlinked ancestor
+	pal := filepath.Join(root, "main", core.ConfigDir)
+	if err := os.Rename(pal, filepath.Join(root, "shared")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "shared"), pal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Mounts(&core.SandboxConfig{}, m, m, nil); err == nil || !strings.Contains(err.Error(), filepath.Join(m, core.ConfigDir)) {
+		t.Errorf("linked .pal behind a symlinked ancestor: %v", err)
+	}
+}
+
 // On a case-insensitive file system, .GIT is the main checkout's .git under another name.
 func TestMountsCase(t *testing.T) {
 	_, main, worktree := repo(t)
