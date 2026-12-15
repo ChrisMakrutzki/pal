@@ -39,7 +39,7 @@ Then:
 pal -C MAIN space new <target> --agent claude --model <alias> --task "$(cat <brief>)" --no-focus --json
 ```
 
-`--no-focus` keeps the user where they are. `result` has `space_id`, `path`, `branch`, `created`, and `warning` when the app could not be made to show a space or (plain terminal) could not start the agent.
+`--no-focus` keeps the user where they are. `result` has `space_id`, `path`, `branch`, `created`, `claude_dir` (a sandboxed space's Claude config dir on the host; absent for a host space), and `warning` when the app could not be made to show a space or (plain terminal) could not start the agent.
 
 `created: false` means a space for that worktree was already open: the brief was not sent. Report the space and ask. Before handing over to an existing worktree, `git -C <path> status --short`: a dirty one, say so and ask.
 

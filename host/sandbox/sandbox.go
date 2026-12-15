@@ -715,6 +715,16 @@ func stateDir(name string) string { return core.StatePath("pal", "sandboxes", na
 // the same path, in the container: where its agents keep their session records and transcripts.
 func ClaudeDir(name string) string { return filepath.Join(stateDir(name), "claude") }
 
+// ClaudeDirOf is the ClaudeDir of the space for worktree when it is sandboxed, "" when it isn't. A config that can't
+// be read is an error, as for Load.
+func ClaudeDirOf(main, worktree string) (string, error) {
+	c, err := Load(main, worktree)
+	if c == nil || err != nil {
+		return "", err
+	}
+	return ClaudeDir(Name(main, worktree)), nil
+}
+
 // Exec is what a host process runs through `container exec` in one of pal's sandboxes.
 type Exec struct {
 	Container string // pal-<repo>-<space>

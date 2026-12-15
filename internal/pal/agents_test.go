@@ -2,9 +2,15 @@ package pal
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ChrisMakrutzki/pal/core"
+	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 func TestFilterAgents(t *testing.T) {
@@ -38,6 +44,65 @@ func TestFilterAgents(t *testing.T) {
 	}
 	if b, _ := json.Marshal(filterAgents(l, "/nowhere", "")); string(b) != "[]" {
 		t.Errorf("no match: %s", b)
+	}
+}
+
+// placesFake is an app whose places are ps.
+type placesFake struct {
+	host.None
+	ps placeList
+}
+
+func (f *placesFake) Places() host.Places { return &f.ps }
+
+type placeList []host.Place
+
+func (l *placeList) Places() ([]host.Place, error) { return *l, nil }
+func (l *placeList) Jump(string) error             { return nil }
+
+// agent list reports claude_dir for an agent in a sandboxed space only, and a config that can't be read doesn't fail
+// the list.
+func TestAgentListClaudeDir(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	f := &placesFake{}
+	boxed := repoCtx(t, f, withSandbox)
+	git(t, boxed.Main, "commit", "-q", "--allow-empty", "-m", "base")
+	wt := boxed.Main + ".feat"
+	git(t, boxed.Main, "worktree", "add", "-q", "-b", "feat", wt)
+	sub := filepath.Join(wt, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plain := repoCtx(t, f, "")
+	broken := repoCtx(t, f, "not = = toml\n")
+	f.ps = placeList{
+		{ID: "1", Agent: "claude", Dir: sub},
+		{ID: "2", Agent: "claude", Dir: plain.Main},
+		{ID: "3", Agent: "claude", Dir: t.TempDir()},
+		{ID: "4", Agent: "claude"},
+		{ID: "5", Agent: "claude", Dir: broken.Main},
+		{ID: "6", Agent: "codex", Dir: wt},
+	}
+	res, err := agentList(boxed, &Step{vals: Values{Named: map[string]string{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sandbox.ClaudeDir(core.SandboxName(boxed.Main, wt))
+	l := res.(AgentList)
+	if len(l) != len(f.ps) {
+		t.Fatalf("list %+v", l)
+	}
+	for i, a := range l {
+		w := ""
+		if a.ID == "1" || a.ID == "6" {
+			w = want
+		}
+		if a.ID != f.ps[i].ID || a.ClaudeDir != w {
+			t.Errorf("agent %s: claude dir %q, want %q", a.ID, a.ClaudeDir, w)
+		}
+		if b, _ := json.Marshal(a); strings.Contains(string(b), `"claude_dir"`) != (w != "") {
+			t.Errorf("agent %s: JSON %s", a.ID, b)
+		}
 	}
 }
 

@@ -625,6 +625,10 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	claudeDir, err := sandbox.ClaudeDirOf(c.Main, c.Worktree)
+	if err != nil {
+		return nil, err
+	}
 	command := core.ShellJoin(argv)
 	task := s.Str("task")
 	var a host.Agents
@@ -642,7 +646,7 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 		return nil, err
 	}
 	r := tabResult(t, label)
-	r.ID = id
+	r.ID, r.ClaudeDir = id, claudeDir
 	if task == "" {
 		return r, nil
 	}
@@ -682,6 +686,8 @@ type TabResult struct {
 	Log string `json:"log,omitempty"`
 	// agent.start with a task: the agent's status once it took the task
 	Status string `json:"status,omitempty"`
+	// agent.start in a sandboxed space: its Claude config dir on the host (see sandbox.ClaudeDir)
+	ClaudeDir string `json:"claude_dir,omitempty"`
 }
 
 func (r TabResult) Text() string {
