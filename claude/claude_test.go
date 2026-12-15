@@ -194,6 +194,51 @@ func TestFindSandboxedRecordCantNameAContainer(t *testing.T) {
 	}
 }
 
+// A session id is typed into the terminal and globbed: Find lists only ids of ASCII letters, digits and '-', from host
+// and sandbox records alike.
+func TestFindRejectsUnsafeSessionIDs(t *testing.T) {
+	host := func(t *testing.T, id string) {
+		t.Setenv("HOME", t.TempDir())
+		dir := t.TempDir()
+		t.Setenv("CLAUDE_CONFIG_DIR", dir)
+		b, err := json.Marshal(map[string]any{"pid": 77, "sessionId": id, "status": "idle", "version": "1.0.0"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "sessions", "77.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inSandbox := func(t *testing.T, id string) {
+		_, _, name := sandboxed(t)
+		rewrite(t, name, map[string]any{"sessionId": id})
+	}
+	rejected := []string{"a\x03b", "a\x15b", "a\rclaude", "a\nb", "a\x1bb", "a\x7fb", "a\x00b", "a b", "a'b", "a\"b",
+		"a;b", "a$b", "*", "a?b", "a[b", "../x", "../../x", "a/b", "a\\b", "a.b", "a\u009bb", "aéb", ""}
+	accepted := []string{"0b9c4d5e-1f2a-4b3c-8d7e-6f5a4b3c2d1e", "0B9C4D5E-1F2A-4B3C-8D7E-6F5A4B3C2D1E", "sid"}
+	for kind, setup := range map[string]func(*testing.T, string){"host": host, "sandbox": inSandbox} {
+		for _, id := range rejected {
+			t.Run(fmt.Sprintf("%s/%q", kind, id), func(t *testing.T) {
+				setup(t, id)
+				if ins, err := Find(&terminals{}); err != nil || len(ins) != 0 {
+					t.Errorf("Find: %+v %v", ins, err)
+				}
+			})
+		}
+		for _, id := range accepted {
+			t.Run(fmt.Sprintf("%s/%q", kind, id), func(t *testing.T) {
+				setup(t, id)
+				if ins, err := Find(&terminals{}); err != nil || len(ins) != 1 || ins[0].SessionID != id {
+					t.Errorf("Find: %+v %v", ins, err)
+				}
+			})
+		}
+	}
+}
+
 // A record whose cwd is a worktree of another sandbox restarts nothing there, and stops nothing.
 func TestRestartSandboxedInAnotherWorktree(t *testing.T) {
 	_, main, name := sandboxed(t)
