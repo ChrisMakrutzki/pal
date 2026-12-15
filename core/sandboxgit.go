@@ -153,7 +153,7 @@ func sameDir(a, b string) bool {
 // with a record) it is pinned: git (and the git that gh runs) gets GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE from the
 // record, whatever the worktree's .git file or git dir say, and git fetch and pull get --no-recurse-submodules. The
 // worktree's index, which its container can swap at any time, is read once into a private copy that git then uses
-// (GIT_INDEX_FILE): what is checked is what git reads. done writes a copy git changed back (see index) and removes it.
+// (GIT_INDEX_FILE), unsplit and never split again: what is checked is what git reads. done writes a copy git changed back (see index) and removes it.
 // It is refused when that can't be made safe: the record can't be read, its git dirs are no real directories, the
 // main checkout's config turns on extensions.worktreeConfig, the index holds a submodule (git would run git in it,
 // unpinned, under config the container wrote), or name is wt (which ignores the pinned environment). Anywhere else it
@@ -193,6 +193,9 @@ func Command(dir, name string, args ...string) (cmd *exec.Cmd, done func() error
 		// a submodule's fetchRecurseSubmodules in .gitmodules, which the container writes, beats any config
 		args = append([]string{args[0], "--no-recurse-submodules"}, args[1:]...)
 	}
+	if name == "git" { // a command that writes the index must not split the copy again
+		args = append([]string{"-c", "core.splitIndex=false"}, args...)
+	}
 	cmd = pinned(*r, ix.copy, name, args...)
 	cmd.Dir = dir
 	return cmd, ix.done, nil
@@ -215,10 +218,13 @@ func pinned(r GitRecord, index, name string, args ...string) *exec.Cmd {
 type index struct {
 	path, copy string // the git dir's index; the copy, in a 0700 temp dir only the host sees
 	orig       []byte // the index as copied; nil when there was none
+	base       []byte // the copy before the command ran: orig, or orig unsplit
 }
 
 // snapshotIndex copies the worktree's index: only a regular file, opened without following a symlink or blocking
-// on a fifo the container may have put there.
+// on a fifo the container may have put there. A split index (its link extension) names a shared index in the git
+// dir, which git would read anew each time, and the container can swap: the copy is unsplit, so it holds every entry
+// itself, read once.
 func snapshotIndex(r GitRecord) (*index, error) {
 	ix := &index{path: filepath.Join(r.GitDir, "index")}
 	f, err := os.OpenFile(ix.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -244,8 +250,20 @@ func snapshotIndex(r GitRecord) (*index, error) {
 		return nil, err
 	}
 	ix.copy = filepath.Join(dir, "index")
-	if ix.orig != nil {
-		if err := os.WriteFile(ix.copy, ix.orig, 0o600); err != nil {
+	ix.base = ix.orig
+	if ix.orig == nil {
+		return ix, nil
+	}
+	if err := os.WriteFile(ix.copy, ix.orig, 0o600); err != nil {
+		ix.remove()
+		return nil, err
+	}
+	if bytes.Contains(ix.orig, []byte("link")) { // maybe split (or a path holds "link"): unsplitting does no harm
+		if out, err := pinned(r, ix.copy, "git", "update-index", "--no-split-index").CombinedOutput(); err != nil {
+			ix.remove()
+			return nil, fmt.Errorf("git refused in sandboxed worktree %s: %s can't be unsplit: %v: %s", ShortPath(r.Worktree), ix.path, err, bytes.TrimSpace(out))
+		}
+		if ix.base, err = os.ReadFile(ix.copy); err != nil {
 			ix.remove()
 			return nil, err
 		}
@@ -261,7 +279,7 @@ func (ix *index) remove() { os.RemoveAll(filepath.Dir(ix.copy)) }
 func (ix *index) done() error {
 	defer ix.remove()
 	b, err := os.ReadFile(ix.copy)
-	if errors.Is(err, os.ErrNotExist) || err == nil && bytes.Equal(b, ix.orig) {
+	if errors.Is(err, os.ErrNotExist) || err == nil && bytes.Equal(b, ix.base) {
 		return nil
 	}
 	if err != nil {

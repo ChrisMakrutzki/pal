@@ -202,7 +202,7 @@ func TestCommandFetchNoSubmodules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{"git", verb, "--no-recurse-submodules", "-q", "origin"}; strings.Join(cmd.Args, " ") != strings.Join(want, " ") {
+		if want := []string{"git", "-c", "core.splitIndex=false", verb, "--no-recurse-submodules", "-q", "origin"}; strings.Join(cmd.Args, " ") != strings.Join(want, " ") {
 			t.Errorf("args %q, want %q", cmd.Args, want)
 		}
 		done()
@@ -519,5 +519,87 @@ func TestCommandIndexNotAFile(t *testing.T) {
 	}
 	if _, err := Run(r.w, "git", "status"); err == nil || !strings.Contains(err.Error(), index) {
 		t.Errorf("symlink: %v, want refused naming %s", err, index)
+	}
+}
+
+// A split index names a shared index in the git dir, which git reads anew and the container can swap: the copy is
+// unsplit before it is checked, so a gitlink swapped into the shared index after the check is never read.
+func TestCommandSplitIndexSwapped(t *testing.T) {
+	r := newGitRepo(t)
+	if err := os.WriteFile(filepath.Join(r.w, "a"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, r.w, "add", "a")
+	gitT(t, r.w, "commit", "-q", "-m", "a")
+	gitT(t, r.w, "update-index", "--split-index")
+	shared, _ := filepath.Glob(filepath.Join(r.g, "sharedindex.*"))
+	if len(shared) != 1 {
+		t.Fatalf("shared indexes %q, want one", shared)
+	}
+	clean, err := os.ReadFile(shared[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the gitlink version of the shared index: a's entry and a gitlink sub, under the clean one's trailer
+	sub := filepath.Join(r.w, "sub")
+	gitT(t, r.w, "init", "-q", sub)
+	gitT(t, sub, "commit", "-q", "--allow-empty", "-m", "sub")
+	tmp := filepath.Join(t.TempDir(), "index")
+	for _, args := range [][]string{
+		{"read-tree", "HEAD"},
+		{"update-index", "--add", "--cacheinfo", "160000," + gitT(t, sub, "rev-parse", "HEAD") + ",sub"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = r.w
+		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+tmp)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	b, err := os.ReadFile(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evil := append(b[:len(b)-20:len(b)-20], clean[len(clean)-20:]...)
+	gitT(t, sub, "config", "core.fsmonitor", "touch "+r.marker+"; false")
+	swap := func(data []byte) {
+		t.Helper()
+		if err := os.WriteFile(shared[0], data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// control: git on a copy of the split index reads the swapped shared index and runs the submodule's config
+	rec := GitRecord{Main: r.m, Worktree: r.w, GitDir: r.g}
+	splitCopy := filepath.Join(t.TempDir(), "index")
+	split, _ := os.ReadFile(filepath.Join(r.g, "index"))
+	os.WriteFile(splitCopy, split, 0o600)
+	swap(evil)
+	_ = pinned(rec, splitCopy, "git", "status", "--porcelain").Run()
+	if !r.fired() {
+		t.Fatal("split copy, swapped shared index: no marker; the fixture is no attack")
+	}
+	swap(clean)
+
+	r.record(t)
+	if got, err := Run(r.w, "git", "ls-files"); got != "a" || err != nil {
+		t.Errorf("ls-files on the split index: %q %v, want a", got, err)
+	}
+	cmd, done, err := Command(r.w, "git", "status", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	swap(evil) // after the check
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("status: %v\n%s", err, out)
+	}
+	if err := done(); err != nil {
+		t.Errorf("done: %v", err)
+	}
+	if r.fired() {
+		t.Error("git read the swapped shared index: the submodule's config ran on the host")
+	}
+	if now, _ := os.ReadFile(filepath.Join(r.g, "index")); !bytes.Equal(now, split) {
+		t.Error("the index was rewritten by a read-only command")
 	}
 }
