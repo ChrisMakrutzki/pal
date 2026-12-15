@@ -93,12 +93,13 @@ type Mount struct {
 // one. First, read-write, the worktree, allowDirs (the agent's --allow-dir folders, absolute) and the config's
 // mounts, a folder inside one listed before it left out; none of them may lie inside the main checkout's .git or
 // the shared .pal, and one that contains them must show them at the paths the read-only mounts cover (not through a
-// symlink, firmlink or a name in another case). Then, read-only, the main checkout's .git, and the shared .pal
-// (the resolved target of the main checkout's .pal) when the worktree's .pal links to it (a link a branch committed
-// to somewhere else is left out) or a read-write mount contains it. Last, for a linked worktree, read-write, the git
-// data it writes: .git's objects, refs, logs (made, as a mount must exist), lfs when there is one, and the
-// worktree's own git dir, which its .git file names. The task files' folder is not mounted: the host shell reads a
-// brief before container exec runs.
+// symlink, firmlink or a name in another case). Then, read-only, the main checkout's .git, and the shared .pal (the
+// resolved target of the main checkout's .pal) when the worktree's .pal links to it (a link a branch committed to
+// somewhere else is left out) or a read-write mount contains it, at each path a read-write mount shows it: its
+// resolved path, or, when the main checkout's .pal is a real folder, the main checkout's path as given (like .git).
+// Last, for a linked worktree, read-write, the git data it writes: .git's objects, refs, logs (made, as a mount must
+// exist), lfs when there is one, and the worktree's own git dir, which its .git file names. The task files' folder
+// is not mounted: the host shell reads a brief before container exec runs.
 func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([]Mount, error) {
 	main, worktree = filepath.Clean(main), filepath.Clean(worktree)
 	gitDir := filepath.Join(main, ".git")
@@ -119,11 +120,20 @@ func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([
 	if err != nil {
 		return nil, err
 	}
-	// guarded are the read-only mounts, each with its resolved host path: a read-write mount may not lie inside
-	// one, and one that contains it must show it at the path the read-only mount covers, not through an alias.
-	guarded := [][2]string{{gitDir, filepath.Join(realMain, ".git")}}
+	// guarded are the read-only mounts: each its name, its resolved host path and the paths it may be shown at. A
+	// read-write mount may not lie inside one, and one that contains it must show it at one of those paths, where a
+	// read-only mount then covers it, not through an alias.
+	type guard struct {
+		name, real string
+		views      []string
+	}
+	guarded := []guard{{gitDir, filepath.Join(realMain, ".git"), []string{gitDir}}}
 	if shared != "" {
-		guarded = append(guarded, [2]string{shared, shared})
+		views := []string{shared}
+		if !palLink && mainPal != shared {
+			views = append(views, mainPal)
+		}
+		guarded = append(guarded, guard{shared, shared, views})
 	}
 
 	extra := slices.Clone(allowDirs)
@@ -135,7 +145,7 @@ func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([
 		extra = append(extra, p)
 	}
 	var rw []string
-	mainCovered, sharedCovered := false, false
+	mainCovered, shown := false, map[string]bool{}
 	for _, p := range append([]string{worktree}, extra...) {
 		p = filepath.Clean(p)
 		real, err := filepath.EvalSymlinks(p)
@@ -152,16 +162,17 @@ func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([
 			}
 		}
 		for _, g := range guarded {
-			if gfi, err := os.Stat(g[1]); err == nil {
+			if gfi, err := os.Stat(g.real); err == nil {
 				if _, ok := under(real, gfi); ok {
-					return nil, fmt.Errorf("sandbox: can't mount %q read-write: it is inside %q", p, g[0])
+					return nil, fmt.Errorf("sandbox: can't mount %q read-write: it is inside %q", p, g.name)
 				}
 			}
-			if rel, ok := under(g[1], fi); ok {
-				if view := filepath.Join(p, rel); view != g[0] {
-					return nil, fmt.Errorf("sandbox: can't mount %q read-write: it shows %q at %q, where no read-only mount covers it", p, g[0], view)
+			if rel, ok := under(g.real, fi); ok {
+				view := filepath.Join(p, rel)
+				if !slices.Contains(g.views, view) {
+					return nil, fmt.Errorf("sandbox: can't mount %q read-write: it shows %q at %q, where no read-only mount covers it", p, g.name, view)
 				}
-				sharedCovered = sharedCovered || g[0] == shared
+				shown[view] = true
 			}
 		}
 		if _, ok := under(realMain, fi); ok {
@@ -187,8 +198,11 @@ func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([
 			target, err := filepath.EvalSymlinks(link)
 			linked = err == nil && target == shared
 		}
-		if linked || mainCovered || sharedCovered {
+		if linked || shown[shared] {
 			out = append(out, Mount{Path: shared, ReadOnly: true})
+		}
+		if mainPal != shared && shown[mainPal] {
+			out = append(out, Mount{Path: mainPal, ReadOnly: true})
 		}
 	}
 
