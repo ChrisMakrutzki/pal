@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // GitRecord is the host's record of a sandboxed linked worktree, written when its space opens (see sandbox.Ensure):
@@ -26,8 +27,8 @@ type GitRecord struct {
 	Name     string `json:"-"` // the container, whose state dir holds the record
 }
 
-// HeadBranch is the branch that the HEAD in gitDir points at; "" when it is detached, can't be read or is no regular
-// file (a symlink, say).
+// HeadBranch is the branch that the HEAD in gitDir points at; "" when it is detached, can't be read, is no regular
+// file (a symlink, say) or names a branch with control characters.
 func HeadBranch(gitDir string) string {
 	head := filepath.Join(gitDir, "HEAD")
 	if fi, err := os.Lstat(head); err != nil || !fi.Mode().IsRegular() {
@@ -38,7 +39,7 @@ func HeadBranch(gitDir string) string {
 		return ""
 	}
 	name, ok := strings.CutPrefix(strings.TrimRight(string(b), " \t\r\n"), "ref: refs/heads/")
-	if !ok {
+	if !ok || strings.ContainsFunc(name, unicode.IsControl) { // git allows no control characters in a branch name
 		return ""
 	}
 	return name

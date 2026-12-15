@@ -224,8 +224,8 @@ func RemoveWorktree(h host.Host, w core.Worktree, force bool, mode core.BranchMo
 // or one whose index holds a submodule, is refused first, before anything stops. One that holds a submodule once the
 // container is stopped goes with git, forced, not wt, which would run git in the submodule (see core.RemoveWithGit).
 // Its container is then deleted by name. Its branch is deleted only when it is the one recorded when its space was
-// first opened, and the worktree's HEAD, read once the container is stopped, still points at it: the container can
-// point HEAD at any branch. Otherwise BranchIfMerged keeps the branch, and BranchDelete refuses the removal.
+// first opened, git listed it as the worktree's branch, and the worktree's HEAD, read once the container is stopped,
+// still points at it: the container can point HEAD at any branch. Otherwise BranchIfMerged keeps the branch, and BranchDelete refuses the removal.
 func DeleteWorktree(w core.Worktree, force bool, mode core.BranchMode) (removed bool, err error) {
 	rec, err := core.RecordFor(w.Path)
 	if err != nil {
@@ -266,19 +266,21 @@ func DeleteWorktree(w core.Worktree, force bool, mode core.BranchMode) (removed 
 	if err := core.CheckGitFiles(*rec); err != nil {
 		return false, fmt.Errorf("%w (container %s stopped, worktree kept)", err, rec.Name)
 	}
-	if mode != core.BranchKeep && w.Branch != "" {
-		head := core.HeadBranch(rec.GitDir) // the container is stopped: HEAD can't move under this
+	// The container is stopped: HEAD can't move under this. wt reads the branch from it, so it counts also when the
+	// worktree was listed detached.
+	if head := core.HeadBranch(rec.GitDir); mode != core.BranchKeep && (w.Branch != "" || head != "") {
 		if rec.Branch == "" || rec.Branch != w.Branch || head != rec.Branch || strings.HasPrefix(rec.Branch, "-") {
 			if mode == core.BranchDelete {
 				recorded := "no branch was recorded when its space was opened"
 				if rec.Branch != "" {
-					recorded = "branch " + rec.Branch + " was recorded when its space was opened"
+					recorded = fmt.Sprintf("branch %q was recorded when its space was opened", rec.Branch)
 				}
-				if head == "" {
-					head = "no branch"
+				now := "no branch"
+				if head != "" {
+					now = fmt.Sprintf("%q", head)
 				}
 				return false, fmt.Errorf("%s: %s, and its HEAD now points at %s: remove it with --keep-branch and delete the branch by hand if wanted (container %s stopped, worktree kept)",
-					core.ShortPath(w.Path), recorded, head, rec.Name)
+					core.ShortPath(w.Path), recorded, now, rec.Name)
 			}
 			mode = core.BranchKeep // cleanup: a kept branch loses nothing
 		}

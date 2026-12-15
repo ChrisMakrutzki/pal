@@ -875,6 +875,21 @@ func TestEnsureRecordsBranch(t *testing.T) {
 	if r, err := core.ReadGitRecord(name); err != nil || r == nil || r.Branch != "" {
 		t.Errorf("detached: record %+v %v, want no branch", r, err)
 	}
+
+	// a container made before records were, with none yet: its HEAD may be the container's, so no branch
+	_, main, worktree = repo(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	name = Name(main, worktree)
+	for _, st := range []string{"stopped", "running"} {
+		os.Remove(core.GitRecordPath(name))
+		fake(t, map[string]string{name: st}, "")
+		if err := Ensure(c, main, worktree, nil); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := core.ReadGitRecord(name); err != nil || r == nil || r.Branch != "" {
+			t.Errorf("container %s: record %+v %v, want no branch", st, r, err)
+		}
+	}
 }
 
 // A main checkout gets a record of the checkout, which is no git record: git there stays unpinned.

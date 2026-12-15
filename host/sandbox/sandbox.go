@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ChrisMakrutzki/pal/core"
@@ -529,10 +530,11 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 		return err
 	}
 	name := Name(main, worktree)
-	if err := writeGitRecord(name, main, worktree); err != nil {
+	state := sync.OnceValues(func() (string, error) { return status(name) }) // asked once, maybe by writeGitRecord
+	if err := writeGitRecord(name, main, worktree, state); err != nil {
 		return err
 	}
-	st, err := status(name)
+	st, err := state()
 	switch {
 	case err != nil:
 		return err
@@ -607,10 +609,10 @@ func redact(err error, secrets []string) error {
 }
 
 // writeGitRecord writes the host's record of the linked worktree for the sandbox name, after checking that one already there
-// says the same (see Ensure). The worktree's branch is read from its HEAD only for the first record, before any
-// container exists; later records carry it over. A main checkout gets a record of the checkout instead
-// (core.WriteCheckoutRecord).
-func writeGitRecord(name, main, worktree string) error {
+// says the same (see Ensure). The worktree's branch is read from its HEAD only for the first record, and only when
+// no container exists yet (state is the container's, see status); later records carry it over. A main checkout gets
+// a record of the checkout instead (core.WriteCheckoutRecord).
+func writeGitRecord(name, main, worktree string, state func() (string, error)) error {
 	main, worktree = filepath.Clean(main), filepath.Clean(worktree)
 	if worktree == main {
 		return core.WriteCheckoutRecord(name, main)
@@ -631,10 +633,12 @@ func writeGitRecord(name, main, worktree string) error {
 		return fmt.Errorf("sandbox: worktree %s: its .git file no longer names the git dir recorded when its sandbox was made (%s, now %s)",
 			worktree, old.GitDir, gitDir)
 	}
-	if old == nil { // no container has run yet: its HEAD is the host's
-		r.Branch = core.HeadBranch(gitDir)
-	} else { // the container may have moved HEAD since: keep what was recorded
+	if old != nil { // the container may have moved HEAD since: keep what was recorded
 		r.Branch = old.Branch
+	} else if st, err := state(); err != nil {
+		return err
+	} else if st == "" { // no container yet: its HEAD is the host's. One made before records were may have moved it.
+		r.Branch = core.HeadBranch(gitDir)
 	}
 	return core.WriteGitRecord(name, r)
 }

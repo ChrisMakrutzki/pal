@@ -426,7 +426,7 @@ func TestRemoveWorktreeSandboxForeignBranch(t *testing.T) {
 			r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, sub, core.BranchDelete)
 			f.wtCalls()
 			if r.Removed || err == nil || !strings.Contains(err.Error(), "--keep-branch") || !strings.Contains(err.Error(), "worktree kept") ||
-				!strings.Contains(err.Error(), "branch feat was recorded") || !strings.Contains(err.Error(), "points at other-work") {
+				!strings.Contains(err.Error(), `branch "feat" was recorded`) || !strings.Contains(err.Error(), `points at "other-work"`) {
 				t.Errorf("delete: %+v %v, want refused naming feat, other-work and --keep-branch", r, err)
 			}
 			if slices.Contains(*f.log, "wt remove") || slices.Contains(*f.log, "container delete") {
@@ -456,6 +456,43 @@ func TestRemoveWorktreeSandboxForeignBranch(t *testing.T) {
 				t.Errorf("if merged: wt args %q, want --no-delete-branch", b)
 			}
 		})
+	}
+}
+
+// A worktree listed detached whose HEAD its container then pointed at a branch keeps that branch: wt -D would
+// delete it, reading the same HEAD.
+func TestRemoveWorktreeSandboxDetachedThenBranch(t *testing.T) {
+	f := setup(t, withSandbox, container, "")
+	f.record(t)
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		cmd.Dir = f.main
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("branch", "other-work")
+	git("-C", f.worktree, "checkout", "-q", "--detach")
+	w, err := Find(f.main, f.worktree)
+	if err != nil || w.Branch != "" {
+		t.Fatalf("Find: %+v %v, want detached", w, err)
+	}
+	head := filepath.Join(f.main, ".git", "worktrees", "repo.feat", "HEAD")
+	if err := os.WriteFile(head, []byte("ref: refs/heads/other-work\n"), 0o644); err != nil { // after the listing
+		t.Fatal(err)
+	}
+	f.logWt(t)
+	r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, w, false, core.BranchDelete)
+	f.wtCalls()
+	if r.Removed || err == nil || !strings.Contains(err.Error(), `points at "other-work"`) || !strings.Contains(err.Error(), "worktree kept") {
+		t.Errorf("RemoveWorktree: %+v %v, want refused naming other-work", r, err)
+	}
+	if slices.Contains(*f.log, "wt remove") || slices.Contains(*f.log, "container delete") {
+		t.Errorf("calls %q, want no wt remove, no container delete", *f.log)
+	}
+	if exec.Command("git", "-C", f.main, "rev-parse", "--verify", "-q", "refs/heads/other-work").Run() != nil {
+		t.Error("other-work deleted")
 	}
 }
 
