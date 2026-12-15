@@ -259,16 +259,16 @@ func TestRunningInSandbox(t *testing.T) {
 		return a
 	}
 	fakeBox(t, name, true, snap(4200, worktree, "npm start"))
-	if !Running(cfgs, dev, worktree) || addr() != "192.168.64.3" {
-		t.Errorf("listener in the container: not running (address %q)", addr())
+	if on, err := Running(cfgs, dev, worktree); !on || err != nil || addr() != "192.168.64.3" {
+		t.Errorf("listener in the container: running %v, %v (address %q)", on, err, addr())
 	}
 	fakeBox(t, name, true, snap(4300, worktree, "npm start"))
-	if Running(cfgs, dev, worktree) {
-		t.Errorf("listener on another port: running")
+	if on, err := Running(cfgs, dev, worktree); on || err != nil {
+		t.Errorf("listener on another port: running %v, %v", on, err)
 	}
 	calls := fakeBox(t, name, false, snap(4200, worktree, "npm start"))
-	if Running(cfgs, dev, worktree) || addr() != "" {
-		t.Errorf("container stopped: running")
+	if on, err := Running(cfgs, dev, worktree); on || err != nil || addr() != "" {
+		t.Errorf("container stopped: running %v, %v", on, err)
 	}
 	for _, c := range *calls {
 		if strings.Contains(c, " exec ") {
@@ -280,20 +280,22 @@ func TestRunningInSandbox(t *testing.T) {
 	os.WriteFile(filepath.Join(worktree, ".port"), []byte("4300\n"), 0o644)
 	pf := Config{Name: "pf", Command: "npm start", PortFile: ".port"}
 	fakeBox(t, name, true, snap(4300, worktree+"/web", "npm start"))
-	if !Running([]Config{pf}, pf, worktree) {
-		t.Errorf("port_file, cwd in the worktree: not running")
+	if on, err := Running([]Config{pf}, pf, worktree); !on || err != nil {
+		t.Errorf("port_file, cwd in the worktree: running %v, %v", on, err)
 	}
 	fakeBox(t, name, true, snap(4300, worktree+".other", "npm start"))
-	if Running([]Config{pf}, pf, worktree) {
-		t.Errorf("port_file, cwd in another worktree: running")
+	if on, err := Running([]Config{pf}, pf, worktree); on || err != nil {
+		t.Errorf("port_file, cwd in another worktree: running %v, %v", on, err)
 	}
 
 	// configs sharing a port: the one whose command an ancestor runs
 	staging, prod := Config{Name: "Staging", Command: "npm start", Port: 4200}, Config{Name: "Prod", Command: "npm start -- --prod", Port: 4200}
 	shared := []Config{staging, prod}
 	fakeBox(t, name, true, snap(4200, worktree, "npm start -- --prod"))
-	if !Running(shared, prod, worktree) || Running(shared, staging, worktree) {
-		t.Errorf("shared port: Prod %v, Staging %v; want only Prod", Running(shared, prod, worktree), Running(shared, staging, worktree))
+	onProd, errProd := Running(shared, prod, worktree)
+	onStaging, errStaging := Running(shared, staging, worktree)
+	if !onProd || onStaging || errProd != nil || errStaging != nil {
+		t.Errorf("shared port: Prod %v (%v), Staging %v (%v); want only Prod", onProd, errProd, onStaging, errStaging)
 	}
 }
 
@@ -365,8 +367,20 @@ func TestSandboxErrors(t *testing.T) {
 	if err := Stop(tabs, dev, worktree); err == nil || !strings.Contains(err.Error(), name) {
 		t.Errorf("no address: Stop %v", err)
 	}
-	if Running([]Config{dev}, dev, worktree) {
-		t.Errorf("no address: running")
+	if on, err := Running([]Config{dev}, dev, worktree); on || err == nil || !strings.Contains(err.Error(), name) {
+		t.Errorf("no address: Running %v, %v", on, err)
+	}
+	restore()
+
+	// running with an address, the look inside fails: not running, and the look's error
+	_, restore = sandbox.Fake(func(cmd []string, _ string) (string, error) {
+		if cmd[1] == "list" {
+			return `[{"configuration":{"id":"` + name + `"},"status":{"state":"running","networks":[{"ipv4Address":"192.168.64.3/24"}]}}]`, nil
+		}
+		return "", fmt.Errorf("container exec %s: boom", name)
+	})
+	if on, err := Running([]Config{dev}, dev, worktree); on || err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("look fails: Running %v, %v", on, err)
 	}
 	restore()
 
@@ -406,7 +420,10 @@ func TestSandboxErrors(t *testing.T) {
 	if _, err := Address(worktree); err == nil {
 		t.Errorf("broken config: Address succeeded")
 	}
-	if Running([]Config{dev}, dev, worktree) || Listeners(dev, worktree) != nil || len(*calls) != 0 {
-		t.Errorf("broken config: running, or calls %q", *calls)
+	if on, err := Running([]Config{dev}, dev, worktree); on || err == nil {
+		t.Errorf("broken config: Running %v, %v", on, err)
+	}
+	if Listeners(dev, worktree) != nil || len(*calls) != 0 {
+		t.Errorf("broken config: listeners, or calls %q", *calls)
 	}
 }

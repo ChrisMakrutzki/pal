@@ -282,18 +282,19 @@ func parentOf(pid int) int {
 
 // Running reports whether c runs in worktree dir. Configurations may share a port (Staging and Prod both serving
 // on the port in .dev-server-port), so a listener counts for the one of cfgs whose command its process or one of
-// its ancestors runs, and for all of them when none does (started by hand some other way).
-func Running(cfgs []Config, c Config, dir string) bool {
+// its ancestors runs, and for all of them when none does (started by hand some other way). In a sandboxed worktree
+// it is an error when that can't be told: the config can't be read, or the running container can't be looked into.
+func Running(cfgs []Config, c Config, dir string) (bool, error) {
 	p, err := look(dir)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, pid := range listenersIn(p, c, dir) {
 		if o := owner(p, cfgs, pid); o == nil || o.Name == c.Name {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // owner is the configuration whose command the nearest of pid and its ancestors runs; the longest command wins

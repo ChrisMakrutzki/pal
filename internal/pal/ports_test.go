@@ -129,6 +129,18 @@ func fakeBoxes(t *testing.T, listErr error, boxes ...*box) *[]string {
 	return calls
 }
 
+// failingLook fakes the container CLI with container name running at 192.168.64.3, and every look inside it failing.
+func failingLook(t *testing.T, name string) {
+	t.Helper()
+	_, restore := sandbox.Fake(func(cmd []string, _ string) (string, error) {
+		if cmd[1] == "list" {
+			return `[{"configuration":{"id":"` + name + `"},"status":{"state":"running","networks":[{"ipv4Address":"192.168.64.3/24"}]}}]`, nil
+		}
+		return "", fmt.Errorf("container exec %s: boom", name)
+	})
+	t.Cleanup(restore)
+}
+
 func kills(calls []string) []string {
 	var out []string
 	for _, c := range calls {
@@ -164,6 +176,12 @@ func TestRunListSandbox(t *testing.T) {
 	res, _ = runList(NewCtx(host.None{}, worktree), step(map[string]string{}))
 	if l := res.(RunList); l[0].Running || l[0].Address != "" {
 		t.Errorf("stopped container: %+v", l)
+	}
+
+	// the container runs with an address, the look inside fails: an error
+	failingLook(t, sandbox.Name(main, worktree))
+	if res, err := runList(NewCtx(host.None{}, worktree), step(map[string]string{})); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("look fails: %+v %v", res, err)
 	}
 }
 
