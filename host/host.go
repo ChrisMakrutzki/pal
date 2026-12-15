@@ -4,6 +4,7 @@ package host
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/ChrisMakrutzki/pal/core"
@@ -41,7 +42,7 @@ func (s Spec) FirstCommand() (string, error) {
 	if s.Task == "" {
 		return cmd, nil
 	}
-	f, err := saveTask(s.Name, s.Task)
+	f, err := saveTask(filepath.Base(s.Dir), s.Task) // the folder's name: the space's name can carry a mark
 	if err != nil {
 		return "", err
 	}
