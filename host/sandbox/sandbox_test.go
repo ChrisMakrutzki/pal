@@ -792,7 +792,9 @@ func TestEnsureRecordsGitDir(t *testing.T) {
 	}
 
 	// the container is running: the record is written all the same
-	os.Remove(path)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	fake(t, map[string]string{name: "running"}, "")
 	if err := Ensure(c, main, worktree, nil); err != nil {
 		t.Fatal(err)
@@ -863,7 +865,9 @@ func TestEnsureRecordsMainCheckout(t *testing.T) {
 	}
 
 	// the container is running: the record is written all the same
-	os.Remove(path)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	fake(t, map[string]string{name: "running"}, "")
 	if err := Ensure(c, main, main, nil); err != nil {
 		t.Fatal(err)
