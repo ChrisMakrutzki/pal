@@ -15,17 +15,22 @@ import (
 	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
-// recHost records what is done to its spaces in log; id is the space Find reports.
+// recHost records what is done to its spaces in log; id is the space Find reports; spec, when set, gets the Spec
+// Create was given.
 type recHost struct {
-	log *[]string
-	id  string
+	log  *[]string
+	id   string
+	spec *host.Spec
 }
 
 func (h recHost) Name() string                { return "rec" }
 func (h recHost) Find(string) (string, error) { return h.id, nil }
 func (h recHost) Focus(string) error          { *h.log = append(*h.log, "focus"); return nil }
-func (h recHost) Create(host.Spec) (string, error) {
+func (h recHost) Create(s host.Spec) (string, error) {
 	*h.log = append(*h.log, "create")
+	if h.spec != nil {
+		*h.spec = s
+	}
 	return "s1", nil
 }
 func (h recHost) Close(id string) error { *h.log = append(*h.log, "close "+id); return nil }
@@ -124,12 +129,16 @@ const withSandbox = "[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n"
 
 func TestOpenSandbox(t *testing.T) {
 	f := setup(t, withSandbox, "", "")
-	r, err := Open(recHost{log: f.log}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil)
+	var sp host.Spec
+	r, err := Open(recHost{log: f.log, spec: &sp}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil)
 	if err != nil || !r.Created {
 		t.Fatalf("Open: %+v %v", r, err)
 	}
 	if want := []string{"container list", "container run", "create"}; !reflect.DeepEqual(*f.log, want) {
 		t.Errorf("calls %q, want %q", *f.log, want)
+	}
+	if want := "🔒 " + filepath.Base(f.worktree); sp.Name != want {
+		t.Errorf("space name %q, want %q", sp.Name, want)
 	}
 
 	f = setup(t, withSandbox, "", "run")
@@ -141,11 +150,14 @@ func TestOpenSandbox(t *testing.T) {
 	}
 
 	f = setup(t, "issues_repo = \"o/r\"\n", "", "")
-	if _, err := Open(recHost{log: f.log}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil); err != nil {
+	if _, err := Open(recHost{log: f.log, spec: &sp}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"create"}; !reflect.DeepEqual(*f.log, want) {
 		t.Errorf("no sandbox: calls %q, want %q", *f.log, want)
+	}
+	if want := filepath.Base(f.worktree); sp.Name != want {
+		t.Errorf("no sandbox: space name %q, want %q", sp.Name, want)
 	}
 }
 

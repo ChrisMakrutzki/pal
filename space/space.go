@@ -133,12 +133,17 @@ func Open(h host.Host, dir string, t core.Target, o Options, step func(string)) 
 		if err != nil {
 			return r, err
 		}
+		sp.Name = sandboxMark + sp.Name
 	}
 	r.SpaceID, err = h.Create(sp)
 	err = r.shown(err)
 	r.Created = err == nil
 	return r, err
 }
+
+// sandboxMark goes in front of a sandboxed space's name, so the terminal app shows which spaces run in a container.
+// Hosts find spaces by folder, never by name, so the mark changes no lookup.
+const sandboxMark = "🔒 "
 
 // spec is the new space's layout: a shell (or the agent) first, then the repo's configured tabs. In a sandboxed
 // worktree the agent and the tabs' commands run inside its container; shells stay on the host.
