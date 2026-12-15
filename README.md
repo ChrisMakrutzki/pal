@@ -140,11 +140,13 @@ mounts = ["~/notes"]     # extra folders, at the same path
 
 With `[sandbox]`, each new space gets its own container from Apple's `container` CLI (macOS 26, Apple silicon), named `pal-<repo>-<space>` and mounting the worktree, its git data and the agent's `--allow-dir` folders: pal starts it when the space opens, stops it when the space closes and deletes it with the worktree. Agents, run configurations and tab commands run inside it through `container exec` (with `TERM` passed, and the default agent looked up in the image); shells stay on the host.
 
+Each sandbox has its own Claude config dir at `~/.local/state/pal/sandboxes/<container>/claude`, where its agents keep their session records, so `pal agent list`, `agent wait`, `claude restart` and `space cleanup` see them. The host's `~/.claude` is not shared with the container: log in once per sandbox, or pass `ANTHROPIC_API_KEY` through `env`. A container made before this version has no such dir; remove and reopen the space to recreate it.
+
 Your own commands go in `~/.config/pal/commands/*.toml`, in the same `[[commands]]` format. A command is a list of steps: `pal list --steps` shows the built-in ones, `sh` runs a shell command and `open.app` opens a worktree in a macOS app, such as your IDE. [`examples/commands/review.toml`](examples/commands/review.toml) opens a PR in its own space with an agent reviewing it.
 
 ## The agent skill
 
-pal carries a [Claude Code skill](skill/SKILL.md) that teaches an agent to use it: how to hand another agent a task in a new space, close spaces, run dev servers, and show you a plan or a diff to review. `pal skill install` writes it to `~/.claude/skills/pal`, and running it again after an upgrade updates it. The skill is embedded in the binary, so it always matches the commands it describes.
+pal carries a [Claude Code skill](skill/SKILL.md) that teaches an agent to use it: how to hand another agent a task in a new space, close spaces, run dev servers, and show you a plan or a diff to review. `pal skill install` writes it to `~/.claude/skills/pal` (or `$CLAUDE_CONFIG_DIR/skills/pal`), and running it again after an upgrade updates it. The skill is embedded in the binary, so it always matches the commands it describes.
 
 ## How it works
 

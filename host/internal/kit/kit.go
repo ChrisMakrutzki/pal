@@ -11,7 +11,13 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/ChrisMakrutzki/pal/core"
 )
+
+// Agents are the agent CLIs pal knows (host.KnownAgents, which says more); here so host/sandbox, which host
+// imports by way of run, can tell them too.
+var Agents = []string{"claude", "codex", "pi"}
 
 // Call runs a CLI and decodes its JSON stdout into out, when out is non-nil. stdin, if non-empty, is piped in. It is
 // a variable so tests can see the commands an adapter runs without the app.
@@ -76,10 +82,15 @@ func LoginShell() string {
 }
 
 // ClaudeStatus is the status claude records for its process pid (busy → working, waiting on a prompt or question →
-// blocked, idle) and since when, "" when pid is no claude.
+// blocked, idle) and since when, "" when pid is no claude. The record is in core.ClaudeDir()/sessions.
 func ClaudeStatus(pid int) (string, time.Time) {
-	home, _ := os.UserHomeDir()
-	b, err := os.ReadFile(filepath.Join(home, ".claude", "sessions", fmt.Sprintf("%d.json", pid)))
+	return RecordStatus(filepath.Join(core.ClaudeDir(), "sessions", fmt.Sprintf("%d.json", pid)))
+}
+
+// RecordStatus is the status in claude's session record at path, mapped as ClaudeStatus says, and since when; ""
+// when the file can't be read.
+func RecordStatus(path string) (string, time.Time) {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", time.Time{}
 	}

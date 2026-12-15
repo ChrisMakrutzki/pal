@@ -1,14 +1,18 @@
 package pal
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -114,5 +118,65 @@ func TestPlaceLabel(t *testing.T) {
 		if got := placeLabel(tc.p); got != tc.want {
 			t.Errorf("placeLabel(%+v) = %q, want %q", tc.p, got, tc.want)
 		}
+	}
+}
+
+// A sandboxed worktree is busy by a busy record in its sandbox's Claude config dir whose claude is alive in the
+// container; the host's records count as before.
+func TestBusyAgentsSandboxed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, wt := filepath.Join(root, "r"), filepath.Join(root, "r.s")
+	git(t, root, "init", "-q", main)
+	git(t, main, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, main, "worktree", "add", "-q", "-b", "s", wt)
+	write := func(path, data string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(main, core.ConfigDir, "config.toml"), "[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n")
+	name := sandbox.Name(main, wt)
+	rec := filepath.Join(sandbox.ClaudeDir(name), "sessions", "x.json")
+	var alive bool
+	calls, restore := sandbox.Fake(func(cmd []string, _ string) (string, error) {
+		if !alive {
+			return "", errors.New("container is not running")
+		}
+		return "", nil
+	})
+	defer restore()
+
+	write(rec, `{"pid":12,"status":"busy","cwd":"`+wt+`/sub"}`)
+	alive = true
+	if busy := busyAgents(main, []string{wt}); !busy[wt] {
+		t.Errorf("busy, alive: %v", busy)
+	}
+	if want := []string{"container exec " + name + " kill -0 12"}; !reflect.DeepEqual(*calls, want) {
+		t.Errorf("calls %q, want %q", *calls, want)
+	}
+	alive = false
+	if busy := busyAgents(main, []string{wt}); busy[wt] {
+		t.Errorf("busy, container stopped: %v", busy)
+	}
+	*calls = nil
+	write(rec, `{"pid":12,"status":"idle","cwd":"`+wt+`"}`)
+	if busy := busyAgents(main, []string{wt}); busy[wt] || len(*calls) != 0 {
+		t.Errorf("idle: %v, calls %q", busy, *calls)
+	}
+
+	plain := t.TempDir() // no [sandbox]: the host's record, as before
+	write(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", "1.json"),
+		`{"pid":`+strconv.Itoa(os.Getpid())+`,"status":"busy","cwd":"`+plain+`"}`)
+	if busy := busyAgents(plain, []string{plain}); !busy[plain] || len(*calls) != 0 {
+		t.Errorf("host record: %v, calls %q", busy, *calls)
 	}
 }

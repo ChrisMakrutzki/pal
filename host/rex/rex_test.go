@@ -2,14 +2,17 @@ package rex
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ChrisMakrutzki/pal/host"
 	"github.com/ChrisMakrutzki/pal/host/internal/kit"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
 )
 
 func TestSession(t *testing.T) {
@@ -161,6 +164,7 @@ func TestTabTerminal(t *testing.T) {
 // Rex can tell only claude's status; another agent's is host.ErrNoStatus, not an agent missing.
 func TestStatusOfAnotherAgent(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // no claude session records
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	fg := `{"foreground":{"pid":4242,"name":"codex"}}`
 	_, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
 		if slices.Contains(cmd, "block.method") {
@@ -181,6 +185,7 @@ func TestStatusOfAnotherAgent(t *testing.T) {
 func TestStatusOfAStartingClaude(t *testing.T) {
 	home := t.TempDir() // no session record yet
 	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	_, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
 		if slices.Contains(cmd, "block.method") {
 			return `{"foreground":{"pid":4244,"name":"claude"}}`, nil
@@ -200,5 +205,75 @@ func TestStatusOfAStartingClaude(t *testing.T) {
 	}
 	if st, err := (places{}).Status("s1 w1 b1"); err != nil || st != "idle" {
 		t.Errorf("up: %q %v", st, err)
+	}
+}
+
+// A claude behind container exec in a sandbox: its status is in the sandbox's Claude config dir, from the record
+// that started with the terminal's process.
+func TestStatusOfASandboxedClaude(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("PAL_REX_BLOCK", "")
+	t.Setenv("REX_BLOCK", "")
+	sessions := filepath.Join(sandbox.ClaudeDir("pal-r-s"), "sessions")
+	if err := os.MkdirAll(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().Add(-time.Minute)
+	command := "container exec -i -t -e TERM=xterm-256color --workdir /w pal-r-s claude"
+	defer sandbox.FakeProcess(func(pid int) (string, time.Time, error) {
+		if pid != 4245 {
+			return "", time.Time{}, errors.New("no such process")
+		}
+		return command, start, nil
+	})()
+	calls, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
+		switch {
+		case slices.Contains(cmd, "block.method"):
+			return `{"cwd":"/w","foreground":{"pid":4245,"name":"container","cwd":"/w"}}`, nil
+		case slices.Contains(cmd, "session.list"):
+			return `{"sessions":[{"session_id":"s1","label":"space"}]}`, nil
+		case slices.Contains(cmd, "session.view"):
+			return `{"windows":[{"window_id":"w1","label":"claude","layers":[{"kind":"tiled","blocks":[` +
+				`{"block_id":"b1","creator_name":"com.superlogical.terminal"}]}]}]}`, nil
+		}
+		return "", nil
+	})
+	defer restore()
+
+	if _, err := (places{}).Status("s1 w1 b1"); err == nil || errors.Is(err, host.ErrNoStatus) || !strings.Contains(err.Error(), "claude in s1 w1 b1 is starting") {
+		t.Errorf("no record: %v", err)
+	}
+	record := func(status string) {
+		b := fmt.Sprintf(`{"pid":12,"sessionId":"x","status":%q,"startedAt":%d}`, status, start.Add(3*time.Second).UnixMilli())
+		if err := os.WriteFile(filepath.Join(sessions, "12.json"), []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("busy")
+	if st, err := (places{}).Status("s1 w1 b1"); err != nil || st != "working" {
+		t.Errorf("busy: %q %v", st, err)
+	}
+	ps, err := (places{}).Places()
+	if err != nil || len(ps) != 1 || ps[0].Agent != "claude" || ps[0].Status != "working" || ps[0].Dir != "/w" {
+		t.Errorf("Places: %+v %v", ps, err)
+	}
+	record("idle")
+	if st, err := (places{}).Status("s1 w1 b1"); err != nil || st != "idle" {
+		t.Errorf("idle: %q %v", st, err)
+	}
+
+	command = "container exec -i -t -e TERM=xterm-256color --workdir /w pal-r-s codex"
+	if _, err := (places{}).Status("s1 w1 b1"); !errors.Is(err, host.ErrNoStatus) {
+		t.Errorf("codex: %v", err)
+	}
+	if ps, err := (places{}).Places(); err != nil || len(ps) != 1 || ps[0].Agent != "codex" || ps[0].Status != "" {
+		t.Errorf("Places, codex: %+v %v", ps, err)
+	}
+	for _, c := range *calls {
+		if strings.HasPrefix(c, "container") {
+			t.Errorf("container call: %s", c)
+		}
 	}
 }

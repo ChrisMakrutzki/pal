@@ -1,0 +1,155 @@
+package claude
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ChrisMakrutzki/pal/core"
+	"github.com/ChrisMakrutzki/pal/host/sandbox"
+)
+
+// terminals is one terminal (t1) whose foreground is pid 77, recording the lines typed into it.
+type terminals struct{ typed []string }
+
+func (*terminals) Name() string { return "Test" }
+
+func (*terminals) Foregrounds() ([]Foreground, error) {
+	return []Foreground{{Terminal: "t1", PID: 77}}, nil
+}
+
+func (a *terminals) TypeLine(t, line string) error {
+	a.typed = append(a.typed, t+": "+line)
+	return nil
+}
+
+// vmPID is the pid of the sandboxed claude in the VM: no host process (above any pid_max), so a stray host signal
+// would fail.
+const vmPID = 1 << 30
+
+// sandboxed sets up a git repo whose config has [sandbox], a linked worktree, and terminal 77 running claude in its
+// container through container exec, with a record (version 1.0.0, idle) and a transcript in the sandbox's Claude
+// config dir. It returns the worktree, its main checkout and the container.
+func sandboxed(t *testing.T) (worktree, main, name string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir()) // no host records
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TERM", "xterm")
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, worktree = filepath.Join(root, "r"), filepath.Join(root, "r.s")
+	for _, args := range [][]string{
+		{"init", "-q", main},
+		{"-C", main, "commit", "-q", "--allow-empty", "-m", "base"},
+		{"-C", main, "worktree", "add", "-q", "-b", "s", worktree},
+	} {
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t", "-c", "init.defaultBranch=main"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(path, data string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(main, core.ConfigDir, "config.toml"), "[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n")
+	name = core.SandboxName(main, worktree)
+	start := time.Now().Add(-time.Minute)
+	write(filepath.Join(sandbox.ClaudeDir(name), "sessions", "x.json"), fmt.Sprintf(
+		`{"pid":%d,"sessionId":"sid","status":"idle","version":"1.0.0","cwd":%q,"startedAt":%d}`,
+		vmPID, worktree, start.Add(2*time.Second).UnixMilli()))
+	write(filepath.Join(sandbox.ClaudeDir(name), "projects", "x", "sid.jsonl"), "{}\n")
+	t.Cleanup(sandbox.FakeProcess(func(pid int) (string, time.Time, error) {
+		if pid != 77 {
+			return "", time.Time{}, errors.New("no such process")
+		}
+		return "container exec -i -t -e TERM=xterm --workdir " + worktree + " " + name + " claude", start, nil
+	}))
+	return worktree, main, name
+}
+
+// fakeContainer answers container exec: kill -TERM succeeds, kill -0 fails (the claude is gone), claude --version
+// prints version, or fails when it is "".
+func fakeContainer(t *testing.T, version string) *[]string {
+	t.Helper()
+	calls, restore := sandbox.Fake(func(cmd []string, _ string) (string, error) {
+		switch {
+		case cmd[len(cmd)-2] == "-0":
+			return "", errors.New("no such process")
+		case cmd[len(cmd)-2] == "-c" && version == "":
+			return "", errors.New("container is not running")
+		case cmd[len(cmd)-2] == "-c":
+			return `"` + version + ` (Claude Code)"`, nil
+		}
+		return "", nil
+	})
+	t.Cleanup(restore)
+	return calls
+}
+
+func TestFindRestartSandboxed(t *testing.T) {
+	worktree, main, name := sandboxed(t)
+	calls := fakeContainer(t, "")
+	app := &terminals{}
+	ins, err := Find(app)
+	if err != nil || len(ins) != 1 || ins[0].Container != name || ins[0].PID != vmPID || ins[0].SessionID != "sid" ||
+		ins[0].Terminal != "t1" {
+		t.Fatalf("Find: %+v %v", ins, err)
+	}
+	if err := Restart(ins[0]); err != nil {
+		t.Fatal(err)
+	}
+	pid := fmt.Sprint(vmPID)
+	if want := []string{"container exec " + name + " kill -TERM " + pid, "container exec " + name + " kill -0 " + pid}; !reflect.DeepEqual(*calls, want) {
+		t.Errorf("calls:\n got %q\nwant %q", *calls, want)
+	}
+	words, err := core.SandboxExec(main, worktree, []string{"claude", "--resume", "sid"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"t1: " + core.ShellJoin(words)}; !reflect.DeepEqual(app.typed, want) || !strings.Contains(want[0], "'container' 'exec' '-i' '-t'") {
+		t.Errorf("typed:\n got %q\nwant %q", app.typed, want)
+	}
+}
+
+func TestRestartOutdatedSandboxed(t *testing.T) {
+	_, _, name := sandboxed(t)
+	old := installed
+	installed = func() (string, error) { return "2.0.0", nil }
+	defer func() { installed = old }()
+
+	app := &terminals{}
+	calls := fakeContainer(t, "9.9.9")
+	r, err := RestartOutdated(app)
+	if err != nil || len(r.Restarted) != 1 || len(r.Failed) != 0 || len(app.typed) != 1 {
+		t.Errorf("container on 9.9.9: %+v %v, typed %q", r, err, app.typed)
+	}
+	if len(*calls) == 0 || (*calls)[0] != `container exec `+name+` sh -c printf "\"%s\"" "$(claude --version)"` {
+		t.Errorf("calls: %q", *calls)
+	}
+
+	app = &terminals{}
+	fakeContainer(t, "1.0.0")
+	if r, err := RestartOutdated(app); err != nil || len(r.Restarted)+len(r.Failed)+len(r.Skipped) != 0 || len(app.typed) != 0 {
+		t.Errorf("container on the record's version: %+v %v", r, err)
+	}
+
+	app = &terminals{}
+	fakeContainer(t, "")
+	if r, err := RestartOutdated(app); err != nil || len(r.Failed) != 1 || !strings.Contains(r.Failed[0], "container is not running") || len(app.typed) != 0 {
+		t.Errorf("container's claude unknown: %+v %v", r, err)
+	}
+}

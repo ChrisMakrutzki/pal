@@ -22,6 +22,8 @@ gh pr list --head <branch> --state all --json number,state,mergedAt,url
 jq -r 'select(.cwd=="<path>") | "\(.pid) \(.status)"' ~/.claude/sessions/*.json   # agents in the worktree
 ```
 
+For a sandboxed space the agents' records are in `~/.local/state/pal/sandboxes/<container>/claude/sessions/`; `pal agent list --dir <path>` shows the agent's status in either case.
+
 Classify:
 
 - **Safe**: clean, nothing unpushed, and a merged PR or a branch contained in `origin/<default>` (`git merge-base --is-ancestor`; a squash merge shows only as the PR's `mergedAt`).

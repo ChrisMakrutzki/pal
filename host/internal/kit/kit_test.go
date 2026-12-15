@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestShellQuote(t *testing.T) {
@@ -24,6 +25,7 @@ func TestShellQuote(t *testing.T) {
 func TestClaudeStatus(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	dir := filepath.Join(home, ".claude", "sessions")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -43,5 +45,38 @@ func TestClaudeStatus(t *testing.T) {
 	}
 	if got, _ := ClaudeStatus(4); got != "" {
 		t.Errorf("no record: %q", got)
+	}
+}
+
+func TestClaudeStatusInClaudeConfigDir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	if err := os.MkdirAll(filepath.Join(cfg, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "sessions", "7.json"), []byte(`{"status":"busy"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := ClaudeStatus(7); got != "working" {
+		t.Errorf("from $CLAUDE_CONFIG_DIR: %q, want working", got)
+	}
+}
+
+func TestRecordStatus(t *testing.T) {
+	dir := t.TempDir()
+	for recorded, want := range map[string]string{"busy": "working", "waiting": "blocked", "idle": "idle"} {
+		path := filepath.Join(dir, recorded+".json")
+		b := []byte(`{"status":"` + recorded + `","statusUpdatedAt":1700000000000}`)
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, since := RecordStatus(path)
+		if got != want || !since.Equal(time.UnixMilli(1700000000000)) {
+			t.Errorf("%s: %q since %v, want %q", recorded, got, since, want)
+		}
+	}
+	if got, _ := RecordStatus(filepath.Join(dir, "none.json")); got != "" {
+		t.Errorf("unreadable: %q", got)
 	}
 }

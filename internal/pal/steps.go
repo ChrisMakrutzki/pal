@@ -769,7 +769,7 @@ func claudeList(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	version, err := claude.InstalledVersion()
+	targets, err := claude.NewTargets()
 	if err != nil {
 		return nil, err
 	}
@@ -780,7 +780,10 @@ func claudeList(c *Ctx, s *Step) (any, error) {
 	out := ClaudeList{}
 	for _, in := range ins {
 		action := "restart"
+		version, err := targets.For(in)
 		switch {
+		case err != nil:
+			action = "skip (" + err.Error() + ")"
 		case in.Version == version:
 			action = "current"
 		case in.Status != "idle":

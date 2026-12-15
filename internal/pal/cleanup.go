@@ -164,28 +164,57 @@ func isAncestor(dir, a, b string) bool {
 	return err == nil
 }
 
-// busyAgents are the worktrees (and anything under them) with a claude at work in them.
-func busyAgents(paths []string) map[string]bool {
-	home, _ := os.UserHomeDir()
-	files, _ := filepath.Glob(filepath.Join(home, ".claude", "sessions", "*.json"))
+// busyAgents are the worktrees (and anything under them) with a claude at work in them: a busy record in the host's
+// Claude config dir whose process is alive, and for a sandboxed worktree a busy record in its sandbox's whose process
+// is alive in the container (asked through container exec, only for busy records; a stopped container has none).
+func busyAgents(main string, paths []string) map[string]bool {
 	out := map[string]bool{}
+	for _, s := range busyRecords(core.ClaudeDir()) {
+		if syscall.Kill(s.PID, 0) != nil {
+			continue
+		}
+		for _, p := range paths {
+			if under(s.Cwd, p) {
+				out[p] = true
+			}
+		}
+	}
+	for _, p := range paths {
+		if c, _ := sandbox.Load(main, p); c == nil {
+			continue
+		}
+		name := sandbox.Name(main, p)
+		for _, s := range busyRecords(sandbox.ClaudeDir(name)) {
+			if under(s.Cwd, p) && sandbox.Alive(name, s.PID) {
+				out[p] = true
+			}
+		}
+	}
+	return out
+}
+
+// under reports whether cwd is dir or lies under it.
+func under(cwd, dir string) bool { return cwd == dir || strings.HasPrefix(cwd, dir+"/") }
+
+// sessionRecord is what busyAgents reads of a claude's session record.
+type sessionRecord struct {
+	PID    int    `json:"pid"`
+	Cwd    string `json:"cwd"`
+	Status string `json:"status"`
+}
+
+// busyRecords are the busy session records in the Claude config dir dir.
+func busyRecords(dir string) []sessionRecord {
+	files, _ := filepath.Glob(filepath.Join(dir, "sessions", "*.json"))
+	var out []sessionRecord
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			continue
 		}
-		var s struct {
-			PID    int    `json:"pid"`
-			Cwd    string `json:"cwd"`
-			Status string `json:"status"`
-		}
-		if json.Unmarshal(b, &s) != nil || s.Status != "busy" || syscall.Kill(s.PID, 0) != nil {
-			continue
-		}
-		for _, p := range paths {
-			if s.Cwd == p || strings.HasPrefix(s.Cwd, p+"/") {
-				out[p] = true
-			}
+		var s sessionRecord
+		if json.Unmarshal(b, &s) == nil && s.Status == "busy" {
+			out = append(out, s)
 		}
 	}
 	return out
@@ -219,7 +248,7 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 	for _, w := range ws {
 		paths = append(paths, w.Path)
 	}
-	busy := busyAgents(paths)
+	busy := busyAgents(c.Main, paths)
 	sort.SliceStable(ws, func(i, j int) bool { return !samePath(ws[i].Path, c.Worktree) && samePath(ws[j].Path, c.Worktree) })
 	out := CleanupList{}
 	var errs []string

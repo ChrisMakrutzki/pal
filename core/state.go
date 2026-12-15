@@ -37,3 +37,12 @@ func WriteJSON(path string, v any) error {
 	}
 	return WriteFile(path, b)
 }
+
+// ClaudeDir is Claude Code's config dir on this host: $CLAUDE_CONFIG_DIR when set, else ~/.claude.
+func ClaudeDir() string {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".claude")
+}

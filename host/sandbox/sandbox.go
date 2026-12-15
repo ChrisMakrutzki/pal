@@ -9,10 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host/internal/kit"
@@ -357,7 +360,9 @@ func Interrupt(name string, pid int) error {
 }
 
 // Ensure has the space's container running, for a space about to open: made when there is none (from the config as
-// it is now), started when it is stopped. An existing one is used as it is.
+// it is now), started when it is stopped. An existing one is used as it is. A container it makes gets its own Claude
+// config dir (ClaudeDir, made 0700), mounted at the same path and named by CLAUDE_CONFIG_DIR; the host's is never
+// mounted.
 func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) error {
 	if c == nil {
 		return nil
@@ -379,6 +384,10 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 	case st != "":
 		return kit.Call(nil, "", "container", "start", name)
 	}
+	claudeDir := ClaudeDir(name)
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil { // it may come to hold credentials
+		return err
+	}
 	args := []string{"run", "--detach", "--name", name}
 	if c.CPUs > 0 {
 		args = append(args, "--cpus", strconv.Itoa(c.CPUs))
@@ -397,9 +406,11 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 		}
 	}
 	secrets = append(secrets, bare...)
+	args = append(args, "--env", "CLAUDE_CONFIG_DIR="+claudeDir)
 	for _, m := range mounts {
 		args = append(args, "--volume", m+":"+m)
 	}
+	args = append(args, "--volume", claudeDir+":"+claudeDir) // at the same path, so a record's paths mean the same here
 	args = append(args, c.Image, "sleep", "infinity")
 	if err := kit.Call(nil, "", "container", args...); err != nil {
 		return redact(err, secrets)
@@ -422,13 +433,23 @@ func Stop(c *core.SandboxConfig, main, worktree string) error {
 	return err
 }
 
-// Remove deletes the space's container (stopped first when it runs), for a worktree that is gone.
+// Remove deletes the space's container (stopped first when it runs), for a worktree that is gone, then the sandbox's
+// state dir (its Claude config dir with it). When the container can't be deleted, the dir stays.
 func Remove(c *core.SandboxConfig, main, worktree string) error {
+	if c == nil {
+		return nil
+	}
 	found, err := stop(c, main, worktree)
-	if err != nil || !found {
+	if err != nil {
 		return err
 	}
-	return kit.Call(nil, "", "container", "delete", Name(main, worktree))
+	name := Name(main, worktree)
+	if found {
+		if err := kit.Call(nil, "", "container", "delete", name); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(stateDir(name))
 }
 
 // stop stops the container when it runs; found says whether there is one. Only the runtime is checked: stopping
@@ -452,3 +473,134 @@ func stop(c *core.SandboxConfig, main, worktree string) (found bool, err error) 
 	}
 	return true, nil
 }
+
+// stateDir is the sandbox's state dir on the host, for the container name.
+func stateDir(name string) string { return core.StatePath("pal", "sandboxes", name) }
+
+// ClaudeDir is the Claude config dir of the sandbox name (a container name, pal-<repo>-<space>), on the host and, at
+// the same path, in the container: where its agents keep their session records and transcripts.
+func ClaudeDir(name string) string { return filepath.Join(stateDir(name), "claude") }
+
+// Exec is what a host process runs through `container exec` in one of pal's sandboxes.
+type Exec struct {
+	Container string // pal-<repo>-<space>
+	Agent     string // claude, codex, pi; "" for anything else (a run configuration's sh -c, …)
+	Record    string // for claude: the path of its session record in ClaudeDir(Container)/sessions, "" when none yet
+}
+
+// process is the command line of the host process pid and when it started; a variable so tests can fake it.
+var process = psProcess
+
+// lstart is the layout of ps's lstart: local time, 24 characters.
+const lstart = "Mon Jan _2 15:04:05 2006"
+
+func psProcess(pid int) (string, time.Time, error) {
+	cmd := exec.Command("ps", "-o", "lstart=", "-o", "command=", "-p", strconv.Itoa(pid))
+	cmd.Env = append(os.Environ(), "LC_ALL=C") // lstart is in the locale's words otherwise
+	out, err := cmd.Output()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	s := strings.TrimRight(string(out), "\n")
+	if len(s) < len(lstart) {
+		return "", time.Time{}, fmt.Errorf("ps %d: %q", pid, s)
+	}
+	start, err := time.ParseInLocation(lstart, s[:len(lstart)], time.Local)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return strings.TrimSpace(s[len(lstart):]), start, nil
+}
+
+// FakeProcess replaces how ExecOf reads a host process (its command line and start time), for a test in any
+// package. restore puts the real one back.
+func FakeProcess(f func(pid int) (command string, start time.Time, err error)) (restore func()) {
+	old := process
+	process = f
+	return func() { process = old }
+}
+
+// ExecOf says what the host process pid runs in a sandbox; ok is false when it is no `container exec` into one. The
+// container is the first word after exec that names a sandbox state dir (a container name has no spaces, so a
+// --workdir with spaces can't pass for one); no container call is made. A claude's record is the one in its sandbox's
+// sessions that started first at or after the process (less 2 s for ps's second resolution and the VM's clock): each
+// terminal's container exec starts just before its claude, so it never takes the record of an older claude.
+func ExecOf(pid int) (e Exec, ok bool) {
+	if pid <= 0 {
+		return Exec{}, false
+	}
+	command, start, err := process(pid)
+	if err != nil {
+		return Exec{}, false
+	}
+	f := strings.Fields(command)
+	if len(f) < 3 || filepath.Base(f[0]) != "container" || f[1] != "exec" {
+		return Exec{}, false
+	}
+	i := 2
+	for ; i < len(f); i++ {
+		if !strings.HasPrefix(f[i], "pal-") || strings.Contains(f[i], "/") {
+			continue // no container name (see core.SandboxName)
+		}
+		if fi, err := os.Stat(stateDir(f[i])); err == nil && fi.IsDir() {
+			break
+		}
+	}
+	if i == len(f) {
+		return Exec{}, false
+	}
+	e.Container = f[i]
+	if i+1 < len(f) {
+		if a := filepath.Base(f[i+1]); slices.Contains(kit.Agents, a) { // host.AgentOf(f[i+1], "")
+			e.Agent = a
+		}
+	}
+	if e.Agent == "claude" {
+		e.Record = record(e.Container, start)
+	}
+	return e, true
+}
+
+// record is the session record in the sandbox name that started first at or after start less 2 s, "" when none.
+func record(name string, start time.Time) string {
+	files, _ := filepath.Glob(filepath.Join(ClaudeDir(name), "sessions", "*.json"))
+	from := start.Add(-2 * time.Second).UnixMilli()
+	best, bestAt := "", int64(0)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		var r struct {
+			StartedAt int64 `json:"startedAt"`
+		}
+		if json.Unmarshal(b, &r) != nil || r.StartedAt < from {
+			continue
+		}
+		if best == "" || r.StartedAt < bestAt {
+			best, bestAt = f, r.StartedAt
+		}
+	}
+	return best
+}
+
+// ClaudeVersion is the version of the claude installed in the container name, such as 2.1.323.
+func ClaudeVersion(name string) (string, error) {
+	var out string
+	if err := kit.Call(&out, "", "container", "exec", name, "sh", "-c", `printf "\"%s\"" "$(claude --version)"`); err != nil {
+		return "", err
+	}
+	f := strings.Fields(out)
+	if len(f) == 0 {
+		return "", fmt.Errorf("claude --version in %s: no output", name)
+	}
+	return f[0], nil
+}
+
+// Signal sends the signal sig (TERM, 0, …) to the process pid in the container name.
+func Signal(name string, pid int, sig string) error {
+	return kit.Call(nil, "", "container", "exec", name, "kill", "-"+sig, strconv.Itoa(pid))
+}
+
+// Alive says the process pid runs in the container name; a stopped or missing container has none.
+func Alive(name string, pid int) bool { return Signal(name, pid, "0") == nil }
