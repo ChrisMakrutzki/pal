@@ -63,7 +63,8 @@ func (r gitRepo) evilCopy(t *testing.T, dst string) {
 
 // tamper changes the worktree's git files as code in its container could: kind is commondir (the git dir's commondir
 // names a copy of .git in the worktree), gitdir (the worktree's .git file names a git dir in the worktree whose
-// commondir names the copy) or backptr (the git dir's gitdir names <w>/p/.git, a full copy of .git).
+// commondir names the copy), backptr (the git dir's gitdir names <w>/p/.git, a full copy of .git) or submodule (the
+// index gets a gitlink sub, and <w>/sub is a repo whose config makes the marker).
 func (r gitRepo) tamper(t *testing.T, kind string) {
 	t.Helper()
 	write := func(path, data string) {
@@ -90,6 +91,12 @@ func (r gitRepo) tamper(t *testing.T, kind string) {
 		}
 		r.evilCopy(t, filepath.Join(r.w, "p", ".git"))
 		write(filepath.Join(r.g, "gitdir"), filepath.Join(r.w, "p", ".git")+"\n")
+	case "submodule":
+		sub := filepath.Join(r.w, "sub")
+		gitT(t, r.w, "init", "-q", sub)
+		gitT(t, sub, "commit", "-q", "--allow-empty", "-m", "sub")
+		gitT(t, r.w, "update-index", "--add", "--cacheinfo", "160000,"+gitT(t, sub, "rev-parse", "HEAD")+",sub")
+		gitT(t, sub, "config", "core.fsmonitor", "touch "+r.marker+"; false")
 	default:
 		t.Fatalf("no tampering %q", kind)
 	}
@@ -104,7 +111,7 @@ func (r gitRepo) fired() bool {
 
 // The tampered fixtures are real attacks: plain git in the worktree runs the container's config.
 func TestTamperingFires(t *testing.T) {
-	for _, kind := range []string{"commondir", "gitdir", "backptr"} {
+	for _, kind := range []string{"commondir", "gitdir", "backptr", "submodule"} {
 		t.Run(kind, func(t *testing.T) {
 			r := newGitRepo(t)
 			r.tamper(t, kind)
@@ -131,7 +138,7 @@ func TestRunPinnedInSandboxedWorktree(t *testing.T) {
 				t.Fatalf("without a record: %v, want the marker", err)
 			}
 			r.record(t)
-			sub := filepath.Join(r.w, "sub")
+			sub := filepath.Join(r.w, "dir")
 			if err := os.Mkdir(sub, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -159,6 +166,47 @@ func TestRunPinnedInSandboxedWorktree(t *testing.T) {
 				t.Error("the container's config ran on the host")
 			}
 		})
+	}
+	// a submodule's git would run unpinned: git in the worktree is refused, naming the index
+	t.Run("submodule", func(t *testing.T) {
+		r := newGitRepo(t)
+		r.tamper(t, "submodule")
+		if _, err := Run(r.w, "git", "status", "--porcelain"); err != nil || !r.fired() {
+			t.Fatalf("without a record: %v, want the marker", err)
+		}
+		r.record(t)
+		index := filepath.Join(r.g, "index")
+		for _, args := range [][]string{{"status", "--porcelain"}, {"diff"}, {"describe", "--dirty", "--always"}} {
+			if _, err := Run(r.w, "git", args...); err == nil || !strings.Contains(err.Error(), index) {
+				t.Errorf("git %v: %v, want refused naming %s", args, err, index)
+			}
+		}
+		if _, _, ok := Locate(r.w); ok {
+			t.Error("Locate ran git")
+		}
+		if r.fired() {
+			t.Error("the submodule's config ran on the host")
+		}
+	})
+}
+
+// Pinned fetch and pull don't recurse into submodules: a submodule's fetchRecurseSubmodules in .gitmodules, which the
+// container writes, would beat any config.
+func TestCommandFetchNoSubmodules(t *testing.T) {
+	r := newGitRepo(t)
+	r.record(t)
+	for _, verb := range []string{"fetch", "pull"} {
+		cmd, err := Command(r.w, "git", verb, "-q", "origin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"git", verb, "--no-recurse-submodules", "-q", "origin"}; strings.Join(cmd.Args, " ") != strings.Join(want, " ") {
+			t.Errorf("args %q, want %q", cmd.Args, want)
+		}
+	}
+	cmd, err := Command(r.m, "git", "fetch", "-q") // unpinned: as given
+	if err != nil || strings.Join(cmd.Args, " ") != "git fetch -q" {
+		t.Errorf("main: %q %v", cmd.Args, err)
 	}
 }
 
@@ -317,6 +365,7 @@ func TestCheckGitFiles(t *testing.T) {
 		{"commondir", "commondir"},
 		{"gitdir", ".git"},
 		{"backptr", "gitdir"},
+		{"submodule", "index"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			r := newGitRepo(t)
@@ -333,5 +382,28 @@ func TestCheckGitFiles(t *testing.T) {
 				t.Errorf("%v, want %s named", err, tc.file)
 			}
 		})
+	}
+}
+
+// A record is 0600 whatever files an earlier run left behind.
+func TestWriteGitRecordMode(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path := GitRecordPath("pal-x-y")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{path, path + ".tmp"} {
+		if err := os.WriteFile(f, []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WriteGitRecord("pal-x-y", GitRecord{Main: "/m", Worktree: "/w", GitDir: "/m/.git/worktrees/w"}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("record: %v %v, want 0600", fi, err)
+	}
+	if r, err := ReadGitRecord("pal-x-y"); err != nil || r == nil || r.Worktree != "/w" {
+		t.Errorf("read back: %+v %v", r, err)
 	}
 }

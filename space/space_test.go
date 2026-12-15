@@ -231,8 +231,8 @@ func (f fixture) record(t *testing.T) {
 }
 
 // tamper changes the worktree's git files as code in its container could, kind as core's tests say (commondir,
-// gitdir, backptr), each through a copy of .git whose config makes the file marker; the copies are git-ignored, so
-// the worktree stays clean.
+// gitdir, backptr, submodule), each through a repo whose config makes the file marker; the copies are git-ignored,
+// so the worktree stays clean (but for the submodule, which is staged).
 func (f fixture) tamper(t *testing.T, kind, marker string) {
 	t.Helper()
 	g := filepath.Join(f.main, ".git", "worktrees", "repo.feat")
@@ -270,16 +270,40 @@ func (f fixture) tamper(t *testing.T, kind, marker string) {
 		os.Mkdir(filepath.Join(f.worktree, "p"), 0o755)
 		evil(filepath.Join(f.worktree, "p", ".git"))
 		write(filepath.Join(g, "gitdir"), filepath.Join(f.worktree, "p", ".git")+"\n")
+	case "submodule": // the index gets a gitlink sub, a repo whose config makes the marker
+		sub := filepath.Join(f.worktree, "sub")
+		for _, args := range [][]string{
+			{"init", "-q", sub},
+			{"-C", sub, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "sub"},
+		} {
+			if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		sha, err := exec.Command("git", "-C", sub, "rev-parse", "HEAD").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("git", "update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(string(sha))+",sub")
+		cmd.Dir = f.worktree
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("update-index: %v\n%s", err, out)
+		}
+		if out, err := exec.Command("git", "-C", sub, "config", "core.fsmonitor", "touch "+marker+"; false").CombinedOutput(); err != nil {
+			t.Fatalf("git config: %v\n%s", err, out)
+		}
 	}
 }
 
 // A recorded worktree whose git files were changed from inside its sandbox is not removed: its container is stopped,
-// the error names the file, and wt never runs.
+// the error names the file, and wt never runs. A submodule in its index is checked after the stop with force; without
+// it, the dirty check's git is refused already, before anything stops.
 func TestRemoveWorktreeSandboxTampered(t *testing.T) {
 	for _, tc := range []struct{ kind, file string }{
 		{"commondir", "commondir"},
 		{"gitdir", ".git"},
 		{"backptr", "gitdir"},
+		{"submodule", "index"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			f := setup(t, withSandbox, container, "")
@@ -298,7 +322,15 @@ func TestRemoveWorktreeSandboxTampered(t *testing.T) {
 
 			f.record(t)
 			f.logWt(t)
-			r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchKeep)
+			force := tc.kind == "submodule"
+			if force {
+				r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchKeep)
+				f.wtCalls()
+				if r.Removed || err == nil || !strings.Contains(err.Error(), filepath.Join(f.main, ".git", "worktrees", "repo.feat", "index")) || len(*f.log) != 0 {
+					t.Errorf("no force: %+v %v, calls %q; want refused naming the index, before any call", r, err, *f.log)
+				}
+			}
+			r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, force, core.BranchKeep)
 			f.wtCalls()
 			if r.Removed || err == nil || !strings.Contains(err.Error(), tc.file+" was changed from inside the sandbox") {
 				t.Errorf("RemoveWorktree: %+v %v, want refused naming %s", r, err, tc.file)

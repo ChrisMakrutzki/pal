@@ -34,11 +34,19 @@ func WriteGitRecord(name string, r GitRecord) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), "git.json.*") // new, 0600
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer os.Remove(f.Name()) // after the rename: nothing there
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // ReadGitRecord reads the record of the sandbox name; nil when there is none. One that can't be read is an error
@@ -140,17 +148,19 @@ func sameDir(a, b string) bool {
 
 // Command is the command name args… to run in dir. In a sandboxed worktree (one with a record) it is pinned: git
 // (and the git that gh runs) gets GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE from the record, whatever the worktree's
-// .git file or git dir say, and it is refused when that can't be made safe: the record can't be read, its git dirs
-// are no real directories, the main checkout's config turns on extensions.worktreeConfig, or name is wt (which
-// ignores the pinned environment). Anywhere else it is exec.Command run in dir, as it always was.
+// .git file or git dir say, and git fetch and pull get --no-recurse-submodules. It is refused when that can't be made
+// safe: the record can't be read, its git dirs are no real directories, the main checkout's config turns on
+// extensions.worktreeConfig, the worktree's index holds a submodule (git would run git in it, unpinned, under config
+// the container wrote), or name is wt (which ignores the pinned environment). Anywhere else it is exec.Command run in
+// dir, as it always was.
 func Command(dir, name string, args ...string) (*exec.Cmd, error) {
 	r, err := RecordFor(dir)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(name, args...)
-	cmd.Dir = dir
 	if r == nil {
+		cmd := exec.Command(name, args...)
+		cmd.Dir = dir
 		return cmd, nil
 	}
 	if name == "wt" {
@@ -162,9 +172,45 @@ func Command(dir, name string, args ...string) (*exec.Cmd, error) {
 	if err := CheckWorktreeConfig(r.Main); err != nil {
 		return nil, err
 	}
+	if sub, err := submodule(*r); err != nil || sub != "" {
+		if err == nil {
+			err = fmt.Errorf("git refused in sandboxed worktree %s: %s holds submodule %s, and git would run git in it unpinned, under config its container can write",
+				ShortPath(r.Worktree), filepath.Join(r.GitDir, "index"), sub)
+		}
+		return nil, err
+	}
+	if name == "git" && len(args) > 0 && (args[0] == "fetch" || args[0] == "pull") {
+		// a submodule's fetchRecurseSubmodules in .gitmodules, which the container writes, beats any config
+		args = append([]string{args[0], "--no-recurse-submodules"}, args[1:]...)
+	}
+	cmd := pinned(*r, name, args...)
+	cmd.Dir = dir
+	return cmd, nil
+}
+
+// pinned is git (or another command) run with the record's git dirs in its environment.
+func pinned(r GitRecord, name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = r.Worktree
 	cmd.Env = append(os.Environ(),
 		"GIT_DIR="+r.GitDir, "GIT_COMMON_DIR="+filepath.Join(r.Main, ".git"), "GIT_WORK_TREE="+r.Worktree)
-	return cmd, nil
+	return cmd
+}
+
+// submodule is the path of a submodule (a gitlink, mode 160000) in the recorded worktree's index, "" when it holds
+// none. It is read with pinned git ls-files, which runs nothing inside a submodule.
+func submodule(r GitRecord) (string, error) {
+	cmd := pinned(r, "git", "ls-files", "--stage", "-z")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git ls-files in sandboxed worktree %s: %v", ShortPath(r.Worktree), err)
+	}
+	for _, e := range strings.Split(string(out), "\x00") {
+		if meta, path, ok := strings.Cut(e, "\t"); ok && strings.HasPrefix(meta, "160000 ") {
+			return path, nil
+		}
+	}
+	return "", nil
 }
 
 // checkGitDirs makes sure the record's git dir and the main checkout's .git are real directories, not symlinks.
@@ -199,8 +245,9 @@ func CheckWorktreeConfig(main string) error {
 
 // CheckGitFiles makes sure the git files of the recorded worktree say what the record does, before anything (wt
 // remove) follows them: its .git file names the recorded git dir, the git dir's commondir is the main checkout's
-// .git and its gitdir names the worktree's .git file, and extensions.worktreeConfig is off. Run it while the
-// container is stopped, so they can't change under it.
+// .git and its gitdir names the worktree's .git file, extensions.worktreeConfig is off, and its index holds no
+// submodule (wt would run git status in it, unpinned). Run it while the container is stopped, so they can't change
+// under it.
 func CheckGitFiles(r GitRecord) error {
 	changed := func(file, what string) error {
 		return fmt.Errorf("%s was changed from inside the sandbox: %s", file, what)
@@ -231,7 +278,16 @@ func CheckGitFiles(r GitRecord) error {
 	if err != nil {
 		return changed(back, "it no longer names "+file)
 	}
-	return CheckWorktreeConfig(r.Main)
+	if err := CheckWorktreeConfig(r.Main); err != nil {
+		return err
+	}
+	if sub, err := submodule(r); err != nil || sub != "" {
+		if err == nil {
+			err = changed(filepath.Join(r.GitDir, "index"), "it holds submodule "+sub)
+		}
+		return err
+	}
+	return nil
 }
 
 // readPointer is the path a git file names after prefix, relative to base when it is not absolute, cleaned.

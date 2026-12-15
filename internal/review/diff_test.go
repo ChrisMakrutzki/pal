@@ -311,3 +311,47 @@ func TestDiffInSandboxedWorktree(t *testing.T) {
 		t.Error("the container's config ran on the host")
 	}
 }
+
+// A submodule the container added to a sandboxed worktree's index would run its own config: the diff is refused,
+// naming the index.
+func TestDiffInSandboxedWorktreeSubmodule(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, w := filepath.Join(root, "m"), filepath.Join(root, "m.feat")
+	g, marker := filepath.Join(main, ".git", "worktrees", "m.feat"), filepath.Join(root, "PWNED")
+	if err := os.Rename(repo(t, map[string]string{"a.txt": "a\n"}), main); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, main, "worktree", "add", "-q", "-b", "feat", w)
+	sub := filepath.Join(w, "sub")
+	gitIn(t, w, "init", "-q", sub)
+	gitIn(t, sub, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "sub")
+	sha, err := git(sub, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, w, "update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(sha)+",sub")
+	gitIn(t, sub, "config", "core.fsmonitor", "touch "+marker+"; false")
+	write(t, w, "a.txt", "b\n")
+
+	if _, err := git(w, "diff"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("without a record: no marker; the fixture is no attack")
+	}
+	os.Remove(marker)
+
+	if err := core.WriteGitRecord(core.SandboxName(main, w), core.GitRecord{Main: main, Worktree: w, GitDir: g}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git(w, "diff"); err == nil || !strings.Contains(err.Error(), filepath.Join(g, "index")) {
+		t.Errorf("diff: %v, want refused naming the index", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the submodule's config ran on the host")
+	}
+}

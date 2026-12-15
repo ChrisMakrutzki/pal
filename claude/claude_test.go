@@ -326,3 +326,20 @@ func TestRestartSandboxedUsesRecord(t *testing.T) {
 		t.Errorf("no record: %v", err)
 	}
 }
+
+// A space on a main checkout has no record (its .git is read-only in the container): its claude restarts in the
+// checkout git finds, which must be the sandbox's.
+func TestRestartSandboxedMainCheckout(t *testing.T) {
+	_, main, _ := sandboxed(t)
+	name := core.SandboxName(main, main)
+	words, err := core.SandboxExec(main, main, []string{"claude"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := restartLine(Instance{PID: vmPID, Container: name, Cwd: main, SessionID: "none"}); err != nil || got != core.ShellJoin(words) {
+		t.Errorf("main checkout: %q %v, want %q", got, err, core.ShellJoin(words))
+	}
+	if _, err := restartLine(Instance{PID: vmPID, Container: "pal-r-other", Cwd: main}); err == nil || !strings.Contains(err.Error(), "reopen the space") {
+		t.Errorf("another sandbox's checkout: %v", err)
+	}
+}
