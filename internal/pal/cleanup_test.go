@@ -180,3 +180,54 @@ func TestBusyAgentsSandboxed(t *testing.T) {
 		t.Errorf("host record: %v, calls %q", busy, *calls)
 	}
 }
+
+// The host's records are read plainly, so a symlinked busy one counts; a sandbox's are read hardened, so a symlinked
+// one is ignored and its claude is never asked after.
+func TestBusyAgentsRecordLink(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, wt := filepath.Join(root, "r"), filepath.Join(root, "r.s")
+	git(t, root, "init", "-q", main)
+	git(t, main, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, main, "worktree", "add", "-q", "-b", "s", wt)
+	write := func(path, data string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, path string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls, restore := sandbox.Fake(func([]string, string) (string, error) { return "", nil })
+	defer restore()
+
+	plain := t.TempDir() // no [sandbox]: the host's record
+	hostRec := filepath.Join(t.TempDir(), "host.json")
+	write(hostRec, `{"pid":`+strconv.Itoa(os.Getpid())+`,"status":"busy","cwd":"`+plain+`"}`)
+	link(hostRec, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", "1.json"))
+	if busy := busyAgents(plain, []string{plain}); !busy[plain] || len(*calls) != 0 {
+		t.Errorf("host record through a link: %v, calls %q", busy, *calls)
+	}
+
+	write(filepath.Join(main, core.ConfigDir, "config.toml"), "[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n")
+	name := sandbox.Name(main, wt)
+	sbRec := filepath.Join(t.TempDir(), "sb.json")
+	write(sbRec, `{"pid":12,"status":"busy","cwd":"`+wt+`"}`)
+	link(sbRec, filepath.Join(sandbox.ClaudeDir(name), "sessions", "x.json"))
+	if busy := busyAgents(main, []string{wt}); busy[wt] || len(*calls) != 0 {
+		t.Errorf("sandbox record through a link: %v, calls %q", busy, *calls)
+	}
+}

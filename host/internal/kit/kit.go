@@ -84,18 +84,28 @@ func LoginShell() string {
 }
 
 // ClaudeStatus is the status claude records for its process pid (busy → working, waiting on a prompt or question →
-// blocked, idle) and since when, "" when pid is no claude. The record is in core.ClaudeDir()/sessions.
+// blocked, idle) and since when, "" when pid is no claude. The record is in core.ClaudeDir()/sessions; claude on the
+// host writes it, so it is read plainly.
 func ClaudeStatus(pid int) (string, time.Time) {
-	return RecordStatus(filepath.Join(core.ClaudeDir(), "sessions", fmt.Sprintf("%d.json", pid)))
+	b, err := os.ReadFile(filepath.Join(core.ClaudeDir(), "sessions", fmt.Sprintf("%d.json", pid)))
+	if err != nil {
+		return "", time.Time{}
+	}
+	return statusOf(b)
 }
 
 // RecordStatus is the status in claude's session record at path, mapped as ClaudeStatus says, and since when; ""
-// when the file can't be read.
+// when the file can't be read. It is for a record a sandbox's container writes, read as ReadRecord says.
 func RecordStatus(path string) (string, time.Time) {
 	b, err := ReadRecord(path)
 	if err != nil {
 		return "", time.Time{}
 	}
+	return statusOf(b)
+}
+
+// statusOf is the status in the session record b, mapped as ClaudeStatus says, and since when; "" when b isn't one.
+func statusOf(b []byte) (string, time.Time) {
 	var r struct {
 		Status  string
 		Updated int64 `json:"statusUpdatedAt"`

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -169,7 +170,7 @@ func isAncestor(dir, a, b string) bool {
 func busyAgents(main string, paths []string) map[string]bool {
 	out := map[string]bool{}
 	host, _ := filepath.Glob(filepath.Join(core.ClaudeDir(), "sessions", "*.json"))
-	for _, s := range busyRecords(host) {
+	for _, s := range busyRecords(host, os.ReadFile) {
 		if syscall.Kill(s.PID, 0) != nil {
 			continue
 		}
@@ -184,7 +185,7 @@ func busyAgents(main string, paths []string) map[string]bool {
 			continue
 		}
 		name := sandbox.Name(main, p)
-		for _, s := range busyRecords(sandbox.Sessions(name)) {
+		for _, s := range busyRecords(sandbox.Sessions(name), sandbox.ReadRecord) {
 			if under(s.Cwd, p) && sandbox.Alive(name, s.PID) {
 				out[p] = true
 			}
@@ -203,12 +204,12 @@ type sessionRecord struct {
 	Status string `json:"status"`
 }
 
-// busyRecords are the busy ones of the session record files (read as sandbox.ReadRecord does: a sandbox's come from
-// its container).
-func busyRecords(files []string) []sessionRecord {
+// busyRecords are the busy ones of the session record files, each read with read: the host's plainly
+// (os.ReadFile), a sandbox's as sandbox.ReadRecord does, since its container writes them.
+func busyRecords(files []string, read func(string) ([]byte, error)) []sessionRecord {
 	var out []sessionRecord
 	for _, f := range files {
-		b, err := sandbox.ReadRecord(f)
+		b, err := read(f)
 		if err != nil {
 			continue
 		}
