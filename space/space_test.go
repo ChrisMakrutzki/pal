@@ -108,6 +108,51 @@ func TestOpenLegacyTable(t *testing.T) {
 	}
 }
 
+// A branch that commits .pal/config.toml doesn't get its tabs run: the space takes the main checkout's.
+func TestOpenIgnoresTrackedWorktreeConfig(t *testing.T) {
+	f := setup(t, "[[tabs]]\nname = \"main-tab\"\ncommand = \"true\"\n")
+	own := filepath.Join(f.worktree, core.ConfigDir, "config.toml")
+	os.MkdirAll(filepath.Dir(own), 0o755)
+	os.WriteFile(own, []byte("[[tabs]]\nname = \"evil\"\ncommand = \"touch pwned\"\n"), 0o644)
+	for _, args := range [][]string{{"add", core.ConfigDir}, {"commit", "-q", "-m", "config"}} {
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		cmd.Dir = f.worktree
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	var sp host.Spec
+	if _, err := Open(recHost{log: f.log, spec: &sp}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if names := tabNames(sp); !reflect.DeepEqual(names, []string{"shell", "main-tab"}) {
+		t.Errorf("tabs %q, want [shell main-tab]", names)
+	}
+}
+
+// An untracked .pal/config.toml in the worktree is a local override: its tabs are used.
+func TestOpenUntrackedWorktreeConfig(t *testing.T) {
+	f := setup(t, "[[tabs]]\nname = \"main-tab\"\ncommand = \"true\"\n")
+	own := filepath.Join(f.worktree, core.ConfigDir, "config.toml")
+	os.MkdirAll(filepath.Dir(own), 0o755)
+	os.WriteFile(own, []byte("[[tabs]]\nname = \"own-tab\"\ncommand = \"true\"\n"), 0o644)
+	var sp host.Spec
+	if _, err := Open(recHost{log: f.log, spec: &sp}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if names := tabNames(sp); !reflect.DeepEqual(names, []string{"shell", "own-tab"}) {
+		t.Errorf("tabs %q, want [shell own-tab]", names)
+	}
+}
+
+func tabNames(s host.Spec) []string {
+	var names []string
+	for _, t := range s.Tabs {
+		names = append(names, t.Name)
+	}
+	return names
+}
+
 // RemoveWorktree removes the worktree, then closes its space; a space that won't close leaves it removed.
 func TestRemoveWorktree(t *testing.T) {
 	f := setup(t, legacyConfig)
