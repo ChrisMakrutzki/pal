@@ -56,6 +56,9 @@ func repo(t *testing.T) (root, main, worktree string) {
 	return root, main, worktree
 }
 
+func rw(p string) Mount { return Mount{Path: p} }
+func ro(p string) Mount { return Mount{Path: p, ReadOnly: true} }
+
 func TestMounts(t *testing.T) {
 	root, main, worktree := repo(t)
 	home, state := filepath.Join(root, "home"), filepath.Join(root, "state")
@@ -67,22 +70,96 @@ func TestMounts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	gitDir, pal := filepath.Join(main, ".git"), filepath.Join(main, core.ConfigDir)
+	subs := []Mount{rw(filepath.Join(gitDir, "objects")), rw(filepath.Join(gitDir, "refs")), rw(filepath.Join(gitDir, "logs")),
+		rw(filepath.Join(gitDir, "worktrees", "main.feat"))}
 	c := &core.SandboxConfig{Runtime: "apple", Image: "img", Mounts: []string{"~/notes"}}
 	got, err := Mounts(c, main, worktree, []string{in, outside})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tasks := filepath.Join(state, "wtspace", "tasks")
-	want := []string{worktree, filepath.Join(main, ".git"), filepath.Join(main, core.ConfigDir), outside, tasks, notes}
+	want := append([]Mount{rw(worktree), rw(outside), rw(notes), ro(gitDir), ro(pal)}, subs...)
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Mounts:\n got %q\nwant %q", got, want)
+		t.Errorf("Mounts:\n got %v\nwant %v", got, want)
 	}
-	if fi, err := os.Stat(tasks); err != nil || !fi.IsDir() {
-		t.Errorf("tasks dir not made: %v", err)
+	if _, err := os.Stat(filepath.Join(state, "wtspace", "tasks")); !os.IsNotExist(err) {
+		t.Errorf("tasks dir made: %v", err)
 	}
 	got, err = Mounts(&core.SandboxConfig{}, main, main, nil)
-	if want := []string{main, tasks}; err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("main checkout: %q %v, want %q", got, err, want)
+	if want := []Mount{rw(main), ro(gitDir), ro(pal)}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("main checkout: %v %v, want %v", got, err, want)
+	}
+
+	// an allow-dir that contains the main checkout comes before the read-only .git and .pal
+	got, err = Mounts(&core.SandboxConfig{}, main, worktree, []string{root})
+	if want := append([]Mount{rw(worktree), rw(root), ro(gitDir), ro(pal)}, subs...); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("allow-dir root: %v %v, want %v", got, err, want)
+	}
+
+	// .git/lfs is mounted when there is one
+	lfs := filepath.Join(gitDir, "lfs")
+	if err := os.Mkdir(lfs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Mounts(&core.SandboxConfig{}, main, worktree, nil)
+	want = append([]Mount{rw(worktree), ro(gitDir), ro(pal)}, subs[:3]...)
+	want = append(want, rw(lfs), subs[3])
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("lfs: %v %v, want %v", got, err, want)
+	}
+	os.Remove(lfs)
+
+	comma := filepath.Join(root, "a,b")
+	if err := os.Mkdir(comma, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		allow  []string
+		mounts []string
+		want   string
+	}{
+		"allow-dir in .git": {allow: []string{filepath.Join(gitDir, "hooks")}, want: "inside"},
+		"mount .pal":        {mounts: []string{pal}, want: "inside"},
+		"comma allow-dir":   {allow: []string{comma}, want: comma},
+		"comma mount":       {mounts: []string{comma}, want: comma},
+	} {
+		_, err := Mounts(&core.SandboxConfig{Mounts: tc.mounts}, main, worktree, tc.allow)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+
+	// the worktree's .git file must name its own git dir in <main>/.git/worktrees
+	file := filepath.Join(worktree, ".git")
+	orig, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"main .git":   "gitdir: " + gitDir + "\n",
+		"outside":     "gitdir: " + outside + "\n",
+		"relative up": "gitdir: ../main/.git\n",
+		"no gitdir":   "nothing\n",
+	} {
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Mounts(&core.SandboxConfig{}, main, worktree, nil); err == nil || !strings.Contains(err.Error(), file) {
+			t.Errorf(".git file %s: %v", name, err)
+		}
+	}
+	if err := os.WriteFile(file, []byte("gitdir: ../main/.git/worktrees/main.feat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Mounts(&core.SandboxConfig{}, main, worktree, nil); err != nil {
+		t.Errorf("relative gitdir: %v", err)
+	}
+	os.Remove(file)
+	if _, err := Mounts(&core.SandboxConfig{}, main, worktree, nil); err == nil || !strings.Contains(err.Error(), file) {
+		t.Errorf(".git file missing: %v", err)
+	}
+	if err := os.WriteFile(file, orig, 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	// a .pal a branch links elsewhere (here: home) is no mount
@@ -90,8 +167,19 @@ func TestMounts(t *testing.T) {
 	os.Remove(link)
 	os.Symlink(home, link)
 	got, err = Mounts(&core.SandboxConfig{}, main, worktree, nil)
-	if want := []string{worktree, filepath.Join(main, ".git"), tasks}; err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf(".pal linked elsewhere: %q %v, want %q", got, err, want)
+	if want := append([]Mount{rw(worktree), ro(gitDir)}, subs...); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf(".pal linked elsewhere: %v %v, want %v", got, err, want)
+	}
+
+	// a main checkout's .pal that is a link inside a read-write mount could be swapped
+	if err := os.Rename(pal, filepath.Join(root, "shared")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "shared"), pal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Mounts(&core.SandboxConfig{}, main, main, nil); err == nil || !strings.Contains(err.Error(), pal) {
+		t.Errorf("linked .pal in the main checkout: %v", err)
 	}
 }
 
@@ -197,10 +285,12 @@ func TestEnsure(t *testing.T) {
 		t.Fatal(err)
 	}
 	vol := func(p string) string { return "--volume " + p + ":" + p }
-	tasks := filepath.Join(state, "wtspace", "tasks")
+	rom := func(p string) string { return "--mount type=bind,source=" + p + ",target=" + p + ",readonly" }
+	gitDir, pal := filepath.Join(main, ".git"), filepath.Join(main, core.ConfigDir)
 	dir := filepath.Join(state, "pal", "sandboxes", name, "claude")
 	run := "container run --detach --name " + name + " --cpus 4 --memory 8G --env-file " + path + " --env CLAUDE_CONFIG_DIR=" + dir + " " +
-		strings.Join([]string{vol(worktree), vol(filepath.Join(main, ".git")), vol(filepath.Join(main, core.ConfigDir)), vol(tasks), vol(dir)}, " ") +
+		strings.Join([]string{vol(worktree), rom(gitDir), rom(pal), vol(filepath.Join(gitDir, "objects")), vol(filepath.Join(gitDir, "refs")),
+			vol(filepath.Join(gitDir, "logs")), vol(filepath.Join(gitDir, "worktrees", "main.feat")), vol(dir)}, " ") +
 		" ubuntu:24.04 sleep infinity"
 	if want := []string{list, run}; !reflect.DeepEqual(*calls, want) {
 		t.Errorf("missing:\n got %q\nwant %q", *calls, want)
@@ -215,7 +305,7 @@ func TestEnsure(t *testing.T) {
 		t.Fatal(err)
 	}
 	mainDir := ClaudeDir(Name(main, main))
-	if want := "container run --detach --name " + Name(main, main) + " --env CLAUDE_CONFIG_DIR=" + mainDir + " " + vol(main) + " " + vol(tasks) + " " + vol(mainDir) + " img sleep infinity"; len(*calls) != 2 || (*calls)[1] != want {
+	if want := "container run --detach --name " + Name(main, main) + " --env CLAUDE_CONFIG_DIR=" + mainDir + " " + vol(main) + " " + rom(gitDir) + " " + rom(pal) + " " + vol(mainDir) + " img sleep infinity"; len(*calls) != 2 || (*calls)[1] != want {
 		t.Errorf("no cpus, memory or env: %q, want %q", *calls, want)
 	}
 

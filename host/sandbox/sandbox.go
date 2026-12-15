@@ -75,56 +75,162 @@ func mount(m string) (string, error) {
 	switch fi, err := os.Stat(p); {
 	case !filepath.IsAbs(p):
 		return "", fmt.Errorf("sandbox: mounts: %q is not an absolute path", m)
-	case strings.Contains(p, ":"):
-		return "", fmt.Errorf("sandbox: mounts: %q contains ':'", m)
+	case strings.ContainsAny(p, ":,"):
+		return "", fmt.Errorf("sandbox: mounts: %q contains ':' or ','", m)
 	case err != nil || !fi.IsDir():
 		return "", fmt.Errorf("sandbox: mounts: %q is not a directory", m)
 	}
 	return filepath.Clean(p), nil
 }
 
-// Mounts are the host folders the container sees, each at its own path: the worktree, the main checkout's .git (a
-// linked worktree's .git file names it by absolute path), the main checkout's .pal when the worktree's .pal links to
-// it (a link a branch committed to somewhere else is left out), allowDirs (the agent's
-// --allow-dir folders, absolute), the task files' folder (made, as a mount must exist) and the config's mounts. A
-// folder inside one listed before it is left out.
-func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([]string, error) {
-	paths := []string{worktree}
-	if filepath.Clean(worktree) != filepath.Clean(main) {
-		paths = append(paths, filepath.Join(main, ".git"))
+// Mount is a host folder the container sees at the same path, read-only or not.
+type Mount struct {
+	Path     string
+	ReadOnly bool
+}
+
+// Mounts are the host folders the container sees, each at its own path, in order: a later one covers an earlier
+// one. First, read-write, the worktree, allowDirs (the agent's --allow-dir folders, absolute) and the config's
+// mounts, a folder inside one listed before it left out; none of them may lie inside the main checkout's .git or
+// the shared .pal (one that contains them is fine). Then, read-only, the main checkout's .git, and the shared .pal
+// (the resolved target of the main checkout's .pal) when the worktree's .pal links to it (a link a branch committed
+// to somewhere else is left out) or a read-write mount contains it. Last, for a linked worktree, read-write, the git
+// data it writes: .git's objects, refs, logs (made, as a mount must exist), lfs when there is one, and the
+// worktree's own git dir, which its .git file names. The task files' folder is not mounted: the host shell reads a
+// brief before container exec runs.
+func Mounts(c *core.SandboxConfig, main, worktree string, allowDirs []string) ([]Mount, error) {
+	main, worktree = filepath.Clean(main), filepath.Clean(worktree)
+	gitDir := filepath.Join(main, ".git")
+	if fi, err := os.Lstat(gitDir); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("sandbox: %q is not a directory", gitDir)
 	}
-	link := filepath.Join(worktree, core.ConfigDir)
-	if fi, err := os.Lstat(link); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		target, err1 := filepath.EvalSymlinks(link)
-		shared, err2 := filepath.EvalSymlinks(filepath.Join(main, core.ConfigDir))
-		if err1 == nil && err2 == nil && target == shared {
-			paths = append(paths, target)
+	mainPal := filepath.Join(main, core.ConfigDir)
+	shared, palLink := "", false
+	if fi, err := os.Lstat(mainPal); err == nil {
+		palLink = fi.Mode()&os.ModeSymlink != 0
+		if t, err := filepath.EvalSymlinks(mainPal); err == nil {
+			if fi, err := os.Stat(t); err == nil && fi.IsDir() {
+				shared = t
+			}
 		}
 	}
-	paths = append(paths, allowDirs...)
-	tasks := core.StatePath("wtspace", "tasks")
-	if err := os.MkdirAll(tasks, 0o755); err != nil {
-		return nil, err
+	protected := []string{gitDir, mainPal}
+	if shared != "" {
+		protected = append(protected, shared)
 	}
-	paths = append(paths, tasks)
+
+	extra := slices.Clone(allowDirs)
 	for _, m := range c.Mounts {
 		p, err := mount(m)
 		if err != nil {
 			return nil, err
 		}
-		paths = append(paths, p)
+		extra = append(extra, p)
 	}
-	var out []string
-	for _, p := range paths {
+	var rw []string
+	for i, p := range append([]string{worktree}, extra...) {
 		p = filepath.Clean(p)
-		if strings.Contains(p, ":") {
-			return nil, fmt.Errorf("sandbox: can't mount %q: it contains ':'", p)
+		if i > 0 {
+			if err := outside(p, protected); err != nil {
+				return nil, err
+			}
 		}
-		if !inside(p, out) {
-			out = append(out, p)
+		if !inside(p, rw) {
+			rw = append(rw, p)
+		}
+	}
+	var out []Mount
+	for _, p := range rw {
+		out = append(out, Mount{Path: p})
+	}
+
+	out = append(out, Mount{Path: gitDir, ReadOnly: true})
+	if shared != "" {
+		covered := inside(mainPal, rw)
+		if covered && palLink {
+			return nil, fmt.Errorf("sandbox: %q is a symlink inside a read-write mount: the container could change it", mainPal)
+		}
+		link := filepath.Join(worktree, core.ConfigDir)
+		linked := false
+		if fi, err := os.Lstat(link); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			target, err := filepath.EvalSymlinks(link)
+			linked = err == nil && target == shared
+		}
+		if linked || covered || inside(shared, rw) {
+			out = append(out, Mount{Path: shared, ReadOnly: true})
+		}
+	}
+
+	if worktree != main {
+		for _, d := range []string{"objects", "refs", "logs"} {
+			p := filepath.Join(gitDir, d)
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				return nil, err
+			}
+			out = append(out, Mount{Path: p})
+		}
+		if fi, err := os.Lstat(filepath.Join(gitDir, "lfs")); err == nil && fi.IsDir() {
+			out = append(out, Mount{Path: filepath.Join(gitDir, "lfs")})
+		}
+		own, err := worktreeGitDir(gitDir, worktree)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Mount{Path: own})
+	}
+
+	for _, m := range out {
+		if strings.ContainsAny(m.Path, ":,") {
+			return nil, fmt.Errorf("sandbox: can't mount %q: it contains ':' or ','", m.Path)
 		}
 	}
 	return out, nil
+}
+
+// outside is an error when p, or what it resolves to, is one of protected or lies under one of them.
+func outside(p string, protected []string) error {
+	paths := []string{p}
+	if r, err := filepath.EvalSymlinks(p); err == nil && r != p {
+		paths = append(paths, r)
+	}
+	for _, q := range paths {
+		for _, d := range protected {
+			if inside(q, []string{d}) {
+				return fmt.Errorf("sandbox: can't mount %q read-write: it is inside %q", p, d)
+			}
+		}
+	}
+	return nil
+}
+
+// worktreeGitDir is the git dir of the linked worktree, <gitDir>/worktrees/<id>, as its .git file names it. The file
+// is read, not asked of git: the container can write it, and a host git command in the worktree would run config
+// the container controls.
+func worktreeGitDir(gitDir, worktree string) (string, error) {
+	file := filepath.Join(worktree, ".git")
+	fi, err := os.Lstat(file)
+	if err != nil || !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("sandbox: %q is not a regular file", file)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	p, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+	if !ok || p == "" {
+		return "", fmt.Errorf("sandbox: %q names no gitdir", file)
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(worktree, p)
+	}
+	p = filepath.Clean(p)
+	if filepath.Dir(p) != filepath.Join(gitDir, "worktrees") {
+		return "", fmt.Errorf("sandbox: %q names git dir %q, not one in %q", file, p, filepath.Join(gitDir, "worktrees"))
+	}
+	if fi, err := os.Lstat(p); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("sandbox: git dir %q is not a directory", p)
+	}
+	return p, nil
 }
 
 // inside reports whether p is one of dirs or lies under one of them.
@@ -421,7 +527,11 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 	}
 	args = append(args, "--env", "CLAUDE_CONFIG_DIR="+claudeDir)
 	for _, m := range mounts {
-		args = append(args, "--volume", m+":"+m)
+		if m.ReadOnly {
+			args = append(args, "--mount", "type=bind,source="+m.Path+",target="+m.Path+",readonly")
+		} else {
+			args = append(args, "--volume", m.Path+":"+m.Path)
+		}
 	}
 	args = append(args, "--volume", claudeDir+":"+claudeDir) // at the same path, so a record's paths mean the same here
 	args = append(args, c.Image, "sleep", "infinity")
