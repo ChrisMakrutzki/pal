@@ -209,7 +209,10 @@ func RemoveWorktree(h host.Host, w core.Worktree, force bool, mode core.BranchMo
 	}
 	if id != "" {
 		r.SpaceID = id
-		return r, errors.Join(err, h.Close(id))
+		if cerr := h.Close(id); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("space not closed: %w", cerr))
+		}
+		return r, err
 	}
 	return r, err
 }

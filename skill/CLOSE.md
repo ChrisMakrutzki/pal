@@ -1,6 +1,6 @@
 # Close a space
 
-Several stale worktrees at once: `pal -C MAIN space cleanup --dry-run --json` classifies every one (`verdict` removable or kept, with `reason`), and `pal -C MAIN space cleanup --json` removes only the removable ones, merged branches included. The rest of this file is the careful path for one worktree.
+Several stale worktrees at once: `pal -C MAIN space cleanup --dry-run --json` classifies every one (`verdict` removable or kept, with `reason`), and `pal -C MAIN space cleanup --json` removes only the removable ones, merged branches included; a `removed` item whose `reason` says `space not closed` had its worktree removed while its space stayed open. The rest of this file is the careful path for one worktree.
 
 Shuts down a worktree's space, removes the worktree behind it and deletes its local branch when nothing would be lost. The worktree holds the real data, so it is inspected before anything is removed. This branch asks no questions: it acts on the classification below and keeps whatever would be lost, saying so in the report.
 

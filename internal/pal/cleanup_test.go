@@ -2,6 +2,7 @@ package pal
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -229,5 +230,127 @@ func TestBusyAgentsRecordLink(t *testing.T) {
 	link(sbRec, filepath.Join(sandbox.ClaudeDir(name), "sessions", "x.json"))
 	if busy := busyAgents(main, []string{wt}); busy[wt] || len(*calls) != 0 {
 		t.Errorf("sandbox record through a link: %v, calls %q", busy, *calls)
+	}
+}
+
+// failCloseHost has a space for every worktree, and fails to close it; log records which spaces it was asked to
+// close, and whether the worktree was already gone then.
+type failCloseHost struct {
+	host.None
+	log  *[]string
+	feat string
+}
+
+func (h failCloseHost) Find(string) (string, error) { return "s1", nil }
+func (h failCloseHost) Close(id string) error {
+	_, err := os.Stat(h.feat)
+	*h.log = append(*h.log, "close "+id+", worktree gone: "+strconv.FormatBool(os.IsNotExist(err)))
+	return errors.New("boom")
+}
+
+// space cleanup keeps a worktree it removed as removed when its space (or sandbox) is left behind, and says so on
+// its row; a refused removal stays kept.
+func TestCleanupCloseFails(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		own, refuse, sbFail bool
+	}{
+		{name: "another worktree"},
+		{name: "own worktree", own: true},
+		{name: "sandbox and space", sbFail: true},
+		{name: "refused", refuse: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			origin, main, feat := filepath.Join(root, "origin.git"), filepath.Join(root, "main"), filepath.Join(root, "feat")
+			git(t, root, "init", "-q", "--bare", origin)
+			git(t, root, "clone", "-q", origin, main)
+			git(t, main, "commit", "-q", "--allow-empty", "-m", "base")
+			git(t, main, "push", "-q", "origin", "main")
+			git(t, main, "worktree", "add", "-q", "-b", "feat", feat)
+
+			bin := filepath.Join(root, "bin")
+			os.Mkdir(bin, 0o755)
+			wt := `#!/bin/sh
+case " $* " in
+*" list "*) echo '[{"branch":"main","worktree":{"path":"` + main + `"}},{"branch":"feat","worktree":{"path":"` + feat + `"}}]' ;;
+*" remove "*)
+  if [ -n "$WT_REFUSE" ]; then echo "worktree is dirty" >&2; exit 1; fi
+  for a; do last=$a; done
+  exec git -C "` + main + `" worktree remove --force "$last" ;;
+*) exit 1 ;;
+esac
+`
+			for name, script := range map[string]string{"wt": wt, "gh": "#!/bin/sh\nexit 1\n"} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if tc.refuse {
+				t.Setenv("WT_REFUSE", "1")
+			}
+			if tc.sbFail { // a running container that won't be deleted
+				os.MkdirAll(filepath.Join(main, core.ConfigDir), 0o755)
+				os.WriteFile(filepath.Join(main, core.ConfigDir, "config.toml"), []byte("[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n"), 0o644)
+				os.Symlink(filepath.Join(main, core.ConfigDir), filepath.Join(feat, core.ConfigDir)) // as Prepare links it
+				os.WriteFile(filepath.Join(main, ".git", "info", "exclude"), []byte(core.ConfigDir+"\n"), 0o644)
+				name := sandbox.Name(main, feat)
+				_, restore := sandbox.Fake(func(cmd []string, _ string) (string, error) {
+					switch cmd[1] {
+					case "list":
+						return `[{"status":"running","configuration":{"id":"` + name + `"}}]`, nil
+					case "delete":
+						return "", errors.New("container delete " + name + ": stuck")
+					}
+					return "", nil
+				})
+				defer restore()
+			}
+
+			var log []string
+			dir := main
+			if tc.own {
+				dir = feat
+			}
+			c := NewCtx(failCloseHost{log: &log, feat: feat}, dir)
+			c.Err = io.Discard
+			list, err := cleanup(c, false)
+			if len(list) != 1 {
+				t.Fatalf("list %+v, want one item", list)
+			}
+			it := list[0]
+			_, statErr := os.Stat(feat)
+			if tc.refuse {
+				if it.Verdict != "kept" || !strings.HasPrefix(it.Reason, "removal refused:") || statErr != nil || err == nil {
+					t.Errorf("%+v %v, worktree: %v; want kept, removal refused, worktree kept", it, err, statErr)
+				}
+				return
+			}
+			if it.Verdict != "removed" || !strings.Contains(it.Reason, "merged into main") || !strings.Contains(it.Reason, "; space not closed: boom") {
+				t.Errorf("item %+v, want removed, merged into main; space not closed: boom", it)
+			}
+			if err == nil || !strings.Contains(err.Error(), "space not closed: boom") {
+				t.Errorf("err %v, want space not closed: boom", err)
+			}
+			if !os.IsNotExist(statErr) {
+				t.Errorf("worktree still there: %v", statErr)
+			}
+			if want := []string{"close s1, worktree gone: true"}; !reflect.DeepEqual(log, want) {
+				t.Errorf("closes %q, want %q", log, want)
+			}
+			if text := list.Text(); strings.Count(strings.TrimSuffix(text, "\n"), "\n") != 0 {
+				t.Errorf("row broken over lines:\n%s", text)
+			}
+			if tc.sbFail && !strings.Contains(it.Reason, ": stuck; space not closed: boom") {
+				t.Errorf("reason %q, want the container's and the space's failure", it.Reason)
+			}
+		})
 	}
 }

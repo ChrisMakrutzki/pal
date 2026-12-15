@@ -29,6 +29,14 @@ func (h recHost) Create(host.Spec) (string, error) {
 }
 func (h recHost) Close(id string) error { *h.log = append(*h.log, "close "+id); return nil }
 
+// failHost is a recHost whose Close fails.
+type failHost struct{ recHost }
+
+func (h failHost) Close(id string) error {
+	h.recHost.Close(id)
+	return errors.New("boom")
+}
+
 // fixture is a main checkout with a linked worktree, a fake wt on PATH (copy-ignored does nothing, remove removes
 // the worktree with git, or refuses when $WT_REFUSE is set), and a fake container CLI whose calls go to log, like
 // the host's. running is the container list says is running; fail is a container verb that fails.
@@ -130,6 +138,13 @@ func TestRemoveWorktreeSandbox(t *testing.T) {
 	}
 	if want := []string{"container list", "container stop", "container delete", "close s1"}; !reflect.DeepEqual(*f.log, want) {
 		t.Errorf("calls %q, want %q", *f.log, want)
+	}
+
+	f = setup(t, withSandbox, "pal-repo-repo.feat", "")
+	os.Symlink(filepath.Join(f.main, core.ConfigDir), filepath.Join(f.worktree, core.ConfigDir))
+	r, err = RemoveWorktree(failHost{recHost{log: f.log, id: "s1"}}, f.w, false, core.BranchKeep)
+	if !r.Removed || err == nil || !strings.Contains(err.Error(), "space not closed: boom") {
+		t.Errorf("close fails: %+v %v, want removed and %q", r, err, "space not closed: boom")
 	}
 
 	f = setup(t, withSandbox, "", "")
