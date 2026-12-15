@@ -197,7 +197,7 @@ func listPorts(c *Ctx, all bool) ([]PortState, error) {
 			return on[0].Name
 		case len(on) > 1: // configs sharing a port (Staging, Prod): the one whose command runs
 			for _, cfg := range on {
-				if on, _ := run.Running(cfgs, cfg, worktree); on {
+				if runs, _ := run.Running(cfgs, cfg, worktree); runs {
 					return cfg.Name
 				}
 			}
