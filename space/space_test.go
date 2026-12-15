@@ -139,12 +139,18 @@ func TestRemoveWorktreeSandbox(t *testing.T) {
 	if want := []string{"container list", "container stop", "container delete", "close s1"}; !reflect.DeepEqual(*f.log, want) {
 		t.Errorf("calls %q, want %q", *f.log, want)
 	}
+	if !r.Closed || !strings.Contains(r.Text(), "and closed its space") {
+		t.Errorf("closed: %+v, text %q, want Closed and %q", r, r.Text(), "and closed its space")
+	}
 
 	f = setup(t, withSandbox, "pal-repo-repo.feat", "")
 	os.Symlink(filepath.Join(f.main, core.ConfigDir), filepath.Join(f.worktree, core.ConfigDir))
 	r, err = RemoveWorktree(failHost{recHost{log: f.log, id: "s1"}}, f.w, false, core.BranchKeep)
 	if !r.Removed || err == nil || !strings.Contains(err.Error(), "space not closed: boom") {
 		t.Errorf("close fails: %+v %v, want removed and %q", r, err, "space not closed: boom")
+	}
+	if r.Closed || r.SpaceID != "s1" || !strings.Contains(r.Text(), "its space was not closed") || strings.Contains(r.Text(), "closed its space") {
+		t.Errorf("close fails: %+v, text %q, want not Closed, space s1 and %q", r, r.Text(), "its space was not closed")
 	}
 
 	f = setup(t, withSandbox, "", "")

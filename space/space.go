@@ -37,6 +37,7 @@ type Result struct {
 	Main    string `json:"main"`
 	Created bool   `json:"created,omitempty"` // a new space was made, rather than an open one focused
 	Removed bool   `json:"removed,omitempty"`
+	Closed  bool   `json:"closed,omitempty"`  // the removed worktree's space was closed
 	Warning string `json:"warning,omitempty"` // the space is there, but something went not quite as asked: e.g. showing it failed
 }
 
@@ -46,8 +47,10 @@ func (r Result) Text() string {
 	switch {
 	case r.Removed:
 		s = "removed " + core.ShortPath(r.Path)
-		if r.SpaceID != "" {
+		if r.Closed {
 			s += " and closed its space"
+		} else if r.SpaceID != "" {
+			s += "; its space was not closed"
 		}
 	case r.Host == "none":
 		s = "worktree " + core.ShortPath(r.Path) + " (" + r.Branch + ") is ready; no terminal app to open a space in"
@@ -211,6 +214,8 @@ func RemoveWorktree(h host.Host, w core.Worktree, force bool, mode core.BranchMo
 		r.SpaceID = id
 		if cerr := h.Close(id); cerr != nil {
 			err = errors.Join(err, fmt.Errorf("space not closed: %w", cerr))
+		} else {
+			r.Closed = true
 		}
 		return r, err
 	}
