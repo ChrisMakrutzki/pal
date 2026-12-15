@@ -122,6 +122,20 @@ func TestConfigFileWorktree(t *testing.T) {
 		t.Errorf("committed .pal symlink: %q, want %q", got, mainCfg)
 	}
 
+	// .PAL committed on a case-insensitive file system, where .pal/config.toml reads it.
+	main, wt, mainCfg, ownCfg = repo()
+	write(mainCfg, "issues_repo = \"a/b\"\n")
+	write(filepath.Join(wt, ".PAL", "config.toml"), "issues_repo = \"o/r\"\n")
+	if _, err := os.Stat(ownCfg); err == nil {
+		git(wt, "add", ".PAL")
+		git(wt, "commit", "-q", "-m", "config")
+		if got := ConfigFile(wt, main); got != mainCfg {
+			t.Errorf("committed .PAL: %q, want %q", got, mainCfg)
+		}
+	} else {
+		t.Log("case-sensitive file system: skipping the .PAL case")
+	}
+
 	// .pal an untracked symlink to the main checkout's, as Prepare makes it.
 	main, wt, mainCfg, ownCfg = repo()
 	write(mainCfg, "issues_repo = \"a/b\"\n")

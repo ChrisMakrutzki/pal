@@ -174,7 +174,8 @@ func ConfigPath(dir string) string {
 
 // ConfigFile is ConfigPath for a worktree and its main checkout that are already known: the worktree's own when git
 // does not track it, else the main checkout's. A branch's committed config is never used, so opening an untrusted
-// branch doesn't run its commands.
+// branch doesn't run its commands. A worktree of a bare or --separate-git-dir repository is its own main checkout
+// (Locate), so its config is used whether tracked or not.
 func ConfigFile(worktree, main string) string {
 	if worktree != main {
 		f := filepath.Join(worktree, ConfigDir, "config.toml")
@@ -189,10 +190,11 @@ func ConfigFile(worktree, main string) string {
 	return ""
 }
 
-// tracksConfig reports whether git in worktree tracks .pal or .pal/config.toml (committed or staged); true when git
-// fails, so an unknown config is never trusted.
+// tracksConfig reports whether git in worktree tracks .pal or .pal/config.toml (committed or staged), in any case, as
+// a case-insensitive file system checks out .PAL/config.toml where .pal/config.toml is read; true when git fails, so
+// an unknown config is never trusted.
 func tracksConfig(worktree string) bool {
-	out, err := Run(worktree, "git", "ls-files", "--", ConfigDir, filepath.Join(ConfigDir, "config.toml"))
+	out, err := Run(worktree, "git", "ls-files", "--", ":(icase)"+ConfigDir, ":(icase)"+ConfigDir+"/config.toml")
 	return err != nil || out != ""
 }
 
