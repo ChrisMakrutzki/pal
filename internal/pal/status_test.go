@@ -59,5 +59,5 @@ func TestStatusSandboxErrors(t *testing.T) {
 	}
 
 	os.WriteFile(filepath.Join(main, core.ConfigDir, "config.toml"), []byte("[sandbox\n"), 0o644)
-	runsError("broken config", status("broken config"), "")
+	runsError("broken config", status("broken config"), "config.toml: toml: line 2")
 }
