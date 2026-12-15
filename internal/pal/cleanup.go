@@ -253,7 +253,8 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 	sort.SliceStable(ws, func(i, j int) bool { return !samePath(ws[i].Path, c.Worktree) && samePath(ws[j].Path, c.Worktree) })
 	out := CleanupList{}
 	var errs []string
-	own := "" // this worktree's space, closed at the end
+	own := ""     // this worktree's space, closed at the end
+	ownItem := -1 // this worktree's item in out, once removed
 	for _, w := range ws {
 		safe, reason, merged := classify(c, w, def, prs, busy)
 		item := CleanupItem{Path: w.Path, Branch: w.Branch, Verdict: "kept", Reason: reason}
@@ -298,6 +299,12 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 					}
 				}
 			}
+			if after != nil { // the worktree is gone, but not all of it: say what was left on its row
+				item.Reason += "; " + oneLine(after)
+			}
+			if samePath(w.Path, c.Worktree) {
+				ownItem = len(out)
+			}
 		}
 		out = append(out, item)
 	}
@@ -306,6 +313,10 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 	}
 	if own != "" {
 		if err := c.Host.Close(own); err != nil {
+			err = fmt.Errorf("space not closed: %w", err)
+			if ownItem >= 0 {
+				out[ownItem].Reason += "; " + oneLine(err)
+			}
 			errs = append(errs, core.ShortPath(c.Worktree)+": "+err.Error())
 		}
 	}
@@ -314,3 +325,6 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 	}
 	return out, nil
 }
+
+// oneLine is err's text on one line, to fit a table row: errors.Join puts its errors on lines of their own.
+func oneLine(err error) string { return strings.ReplaceAll(err.Error(), "\n", "; ") }
