@@ -65,7 +65,8 @@ func LoginShell() string {
 }
 
 // ClaudeStatus is the status claude records for its process pid (busy → working, waiting on a prompt or question →
-// blocked, idle) and since when, "" when pid is no claude. The record is in core.ClaudeDir()/sessions.
+// blocked, idle; shell, its turn ended but background shells or monitors still run, passed through as shell) and
+// since when, "" when pid is no claude. The record is in core.ClaudeDir()/sessions.
 func ClaudeStatus(pid int) (string, time.Time) {
 	b, err := os.ReadFile(filepath.Join(core.ClaudeDir(), "sessions", fmt.Sprintf("%d.json", pid)))
 	if err != nil {

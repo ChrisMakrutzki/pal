@@ -8,15 +8,17 @@ import (
 )
 
 // Agents talks to the agents of an app, by place id (see Places): types a message into one, reads its screen, and
-// says what it is doing (working, idle, done, blocked).
+// says what it is doing (working, idle, done, blocked; shell, claude's turn ended with background shells or monitors
+// still running, which counts as working).
 type Agents interface {
 	Send(id, text string) error
 	Read(id string, lines int) (string, error)
 	Status(id string) (string, error)
 }
 
-// WaitAgent waits until the agent at id stops working, up to timeout, and returns its status then. It returns as
-// soon as the agent is blocked (on a permission prompt or other question): that needs the user, not more waiting.
+// WaitAgent waits until the agent at id stops working, up to timeout, and returns its status then; shell counts as
+// working (claude resumes on its own when its background shells or monitors end), so a wait that ends well never
+// returns it. It returns as soon as the agent is blocked (on a permission prompt or other question): that needs the user, not more waiting.
 // afterStart waits for the turn that is starting (a message just sent) instead of taking the agent as it is now: it
 // first gives a turn up to 20 seconds (or timeout, if shorter) to show, as working, blocked or any other status than
 // the one read first (a turn that ran between two reads), and fails when none does, so "never started" doesn't read
@@ -38,7 +40,7 @@ func WaitAgent(a Agents, id string, afterStart, throughPrompts bool, timeout tim
 	}
 	if afterStart {
 		window, first := min(20*time.Second, timeout), st
-		for start := time.Now(); st == first && st != "working" && st != "blocked"; {
+		for start := time.Now(); st == first && !busy(st) && st != "blocked"; {
 			if time.Since(start) >= window {
 				return st, neededYou, fmt.Errorf("the agent did not start a turn within %s", window)
 			}
@@ -48,7 +50,7 @@ func WaitAgent(a Agents, id string, afterStart, throughPrompts bool, timeout tim
 			}
 		}
 	}
-	for st == "working" || throughPrompts && st == "blocked" {
+	for busy(st) || throughPrompts && st == "blocked" {
 		if time.Now().After(deadline) {
 			return st, neededYou, fmt.Errorf("still %s after %s", st, timeout)
 		}
@@ -61,7 +63,7 @@ func WaitAgent(a Agents, id string, afterStart, throughPrompts bool, timeout tim
 }
 
 // WaitAgents waits until one of the agents at ids stops working, up to timeout, and returns the first of them (in
-// ids' order) that did, with its status. A Status error for any of them ends the wait.
+// ids' order) that did, with its status; shell counts as working. A Status error for any of them ends the wait.
 func WaitAgents(a Agents, ids []string, timeout time.Duration) (id, status string, err error) {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -73,7 +75,7 @@ func WaitAgents(a Agents, ids []string, timeout time.Duration) (id, status strin
 				}
 				return "", "", err
 			}
-			if st != "working" {
+			if !busy(st) {
 				return id, st, nil
 			}
 		}
@@ -83,6 +85,10 @@ func WaitAgents(a Agents, ids []string, timeout time.Duration) (id, status strin
 		time.Sleep(1500 * time.Millisecond)
 	}
 }
+
+// busy says whether status st is an agent still in its turn: working, or claude's shell (its turn ended, but
+// background shells or monitors still run and it resumes on its own when they end).
+func busy(st string) bool { return st == "working" || st == "shell" }
 
 // ErrNoStatus is what Status wraps when an agent runs at id but the app can't tell what it is doing (Rex knows only
 // claude's status). Any other Status error means no agent is up there (yet).

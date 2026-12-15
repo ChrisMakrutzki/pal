@@ -87,6 +87,30 @@ func TestWaitAgent(t *testing.T) {
 	if st, ny, err := WaitAgent(&fakeAgent{statuses: []string{"blocked"}}, "a", false, true, 2*time.Second); err == nil || !strings.Contains(err.Error(), "still blocked") || st != "blocked" || !ny {
 		t.Errorf("through prompts, timeout: %q %v %v", st, ny, err)
 	}
+
+	// shell (background shells or monitors still running) is waited through like working
+	f = &fakeAgent{statuses: []string{"working", "shell", "working", "idle"}}
+	if st, _, err := WaitAgent(f, "a", false, false, time.Minute); err != nil || st != "idle" || f.n != 4 {
+		t.Errorf("shell: %q %v after %d", st, err, f.n)
+	}
+	// shell starts the turn after a send, and is waited through
+	f = &fakeAgent{statuses: []string{"idle", "shell", "shell", "idle"}}
+	if st, _, err := WaitAgent(f, "a", true, false, time.Minute); err != nil || st != "idle" {
+		t.Errorf("after start, shell: %q %v after %d", st, err, f.n)
+	}
+	// a prompt after shell still ends a plain wait
+	if st, ny, err := WaitAgent(&fakeAgent{statuses: []string{"shell", "blocked"}}, "a", false, false, time.Minute); err != nil || st != "blocked" || !ny {
+		t.Errorf("shell, blocked: %q %v %v", st, ny, err)
+	}
+	// shell until the timeout
+	if _, _, err := WaitAgent(&fakeAgent{statuses: []string{"shell"}}, "a", false, false, time.Second); err == nil || !strings.Contains(err.Error(), "still shell") {
+		t.Errorf("shell, timeout: %v", err)
+	}
+	// through prompts: shell and blocked both waited through
+	f = &fakeAgent{statuses: []string{"working", "shell", "blocked", "shell", "done"}}
+	if st, ny, err := WaitAgent(f, "a", false, true, time.Minute); err != nil || st != "done" || !ny {
+		t.Errorf("through prompts, shell: %q %v %v after %d", st, ny, err, f.n)
+	}
 }
 
 func TestSubmitTask(t *testing.T) {
@@ -179,6 +203,8 @@ func TestWaitAgents(t *testing.T) {
 		{name: "b finishes", statuses: map[string][]string{"a": {"working"}, "b": {"working", "done"}}, id: "b", st: "done"},
 		{name: "same round: first in order", statuses: map[string][]string{"a": {"working", "blocked"}, "b": {"working", "done"}}, id: "a", st: "blocked"},
 		{name: "timeout", statuses: map[string][]string{"a": {"working"}, "b": {"working"}}, timeout: time.Second, err: "none of a, b stopped working"},
+		{name: "shell is still working", statuses: map[string][]string{"a": {"working", "shell", "working", "idle"}, "b": {"working"}}, id: "a", st: "idle"},
+		{name: "shell until the timeout", statuses: map[string][]string{"a": {"shell"}, "b": {"shell"}}, timeout: time.Second, err: "none of a, b stopped working"},
 		{name: "status error", statuses: map[string][]string{"a": {"working"}}, errs: map[string]error{"b": errors.New("no such terminal")}, err: "b: no such terminal"},
 	} {
 		timeout := tc.timeout
