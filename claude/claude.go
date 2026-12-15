@@ -134,7 +134,10 @@ func restartLine(in Instance) (string, error) {
 		argv = append(argv, "--resume", in.SessionID)
 	}
 	if in.Container == "" {
-		return strings.Join(argv, " "), nil
+		if len(argv) == 1 {
+			return argv[0], nil
+		}
+		return argv[0] + " " + core.ShellJoin(argv[1:]), nil // claude bare, so the user's alias for it still applies
 	}
 	worktree, main, ok := core.Locate(in.Cwd)
 	if !ok {
