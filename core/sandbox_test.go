@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -39,4 +40,27 @@ func TestSandboxExec(t *testing.T) {
 	if got, err := SandboxLine(main, wt, line, true); err != nil || got != wantLine {
 		t.Errorf("line: %q %v\nwant %q", got, err, wantLine)
 	}
+}
+
+// A config that can't be read is an error, not no sandbox: it may hold a [sandbox] table.
+func TestSandboxBrokenConfig(t *testing.T) {
+	main, wt := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(main, ConfigDir), 0o755)
+	os.WriteFile(filepath.Join(main, ConfigDir, "config.toml"), []byte("not = = toml\n"), 0o644)
+	check := func(what string, err error) {
+		t.Helper()
+		if err == nil || !strings.HasPrefix(err.Error(), "can't tell whether the worktree is sandboxed: ") ||
+			!strings.Contains(err.Error(), "config.toml") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	sb, err := SandboxOf(main, wt)
+	if sb != nil {
+		t.Errorf("SandboxOf: %+v", sb)
+	}
+	check("SandboxOf", err)
+	_, err = SandboxExec(main, wt, []string{"claude"}, true)
+	check("SandboxExec", err)
+	_, err = SandboxLine(main, wt, "npm test", true)
+	check("SandboxLine", err)
 }

@@ -95,3 +95,36 @@ func TestDefaultAgentInSandbox(t *testing.T) {
 		t.Errorf("no sandbox: %q %v, calls %q", a, err, *calls)
 	}
 }
+
+// A config that can't be read stops tab commands, agents and run configurations rather than running them on the
+// host: it may be a sandboxed one.
+func TestBrokenConfig(t *testing.T) {
+	const prefix = "can't tell whether the worktree is sandboxed: "
+	step := func(named map[string]string) *Step { return &Step{vals: Values{Named: named}} }
+	f := &appFake{}
+	c := repoCtx(t, f, "not = = toml\n")
+	fakeAgents(t, "codex") // after git, which it takes off PATH
+
+	if _, err := tabNew(c, step(map[string]string{"label": "x", "command": "npm test"})); err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Errorf("tab new with a command: %v", err)
+	}
+	if len(f.typed) != 0 {
+		t.Errorf("tab new typed %q", f.typed)
+	}
+	if _, err := agentStart(c, step(map[string]string{"agent": "claude", "task": "hi"})); err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Errorf("agent start: %v", err)
+	}
+	if a, err := defaultAgent(c.Main, c.Worktree); a != "" || err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Errorf("default agent: %q %v", a, err)
+	}
+	if _, err := runStart(c, step(map[string]string{"config": "dev"})); err == nil {
+		t.Error("run start: no error")
+	}
+	if len(f.typed) != 0 {
+		t.Errorf("typed %q", f.typed)
+	}
+	// a plain shell doesn't need the config
+	if _, err := tabNew(c, step(map[string]string{"label": "x"})); err != nil {
+		t.Errorf("tab new without a command: %v", err)
+	}
+}

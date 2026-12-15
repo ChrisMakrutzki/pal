@@ -32,15 +32,9 @@ func Available() bool {
 	return kit.Call(nil, "", "container", "system", "status") == nil
 }
 
-// Load is the [sandbox] table of the worktree's config (its own, else the main checkout's), nil when it has none or
-// the config can't be read.
-func Load(main, worktree string) (*core.SandboxConfig, error) {
-	c, err := core.ReadConfig(core.ConfigFile(worktree, main))
-	if err != nil {
-		return nil, err
-	}
-	return c.Sandbox, nil
-}
+// Load is the [sandbox] table of the worktree's config (its own, else the main checkout's), nil when it has none. A
+// config that can't be read is an error, not no sandbox (see core.SandboxOf).
+func Load(main, worktree string) (*core.SandboxConfig, error) { return core.SandboxOf(main, worktree) }
 
 // Name is the container of the space for worktree (see core.SandboxName).
 func Name(main, worktree string) string { return core.SandboxName(main, worktree) }
