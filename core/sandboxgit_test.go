@@ -1,10 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -196,15 +198,16 @@ func TestCommandFetchNoSubmodules(t *testing.T) {
 	r := newGitRepo(t)
 	r.record(t)
 	for _, verb := range []string{"fetch", "pull"} {
-		cmd, err := Command(r.w, "git", verb, "-q", "origin")
+		cmd, done, err := Command(r.w, "git", verb, "-q", "origin")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if want := []string{"git", verb, "--no-recurse-submodules", "-q", "origin"}; strings.Join(cmd.Args, " ") != strings.Join(want, " ") {
 			t.Errorf("args %q, want %q", cmd.Args, want)
 		}
+		done()
 	}
-	cmd, err := Command(r.m, "git", "fetch", "-q") // unpinned: as given
+	cmd, _, err := Command(r.m, "git", "fetch", "-q") // unpinned: as given
 	if err != nil || strings.Join(cmd.Args, " ") != "git fetch -q" {
 		t.Errorf("main: %q %v", cmd.Args, err)
 	}
@@ -405,5 +408,116 @@ func TestWriteGitRecordMode(t *testing.T) {
 	}
 	if r, err := ReadGitRecord("pal-x-y"); err != nil || r == nil || r.Worktree != "/w" {
 		t.Errorf("read back: %+v %v", r, err)
+	}
+}
+
+// The container can swap the worktree's index at any time: git runs on the private copy that was checked, so a
+// gitlink swapped in after the check is never read.
+func TestCommandIndexSwappedAfterCheck(t *testing.T) {
+	r := newGitRepo(t)
+	index := filepath.Join(r.g, "index")
+	clean, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.tamper(t, "submodule")
+	evil, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(index, clean, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.record(t)
+	rec := GitRecord{Main: r.m, Worktree: r.w, GitDir: r.g}
+	for _, args := range [][]string{{"status", "--porcelain"}, {"diff"}} {
+		cmd, done, err := Command(r.w, "git", args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(index, evil, 0o644); err != nil { // the swap, after the check
+			t.Fatal(err)
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("git %v: %v\n%s", args, err, out)
+		}
+		if err := done(); err != nil {
+			t.Errorf("done: %v", err)
+		}
+		if r.fired() {
+			t.Errorf("git %v read the swapped index: the submodule's config ran on the host", args)
+		}
+		// control: pinned git on the git dir's own index runs it
+		_ = pinned(rec, "", "git", args...).Run()
+		if !r.fired() {
+			t.Fatalf("git %v on the swapped index: no marker; the fixture is no attack", args)
+		}
+		if err := os.WriteFile(index, clean, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A pinned command that changes the index (git add, merge, rebase) has its result written back; one that only reads
+// it (status) leaves it as it was; and when the index changed while git ran, nothing is written and that's an error.
+func TestCommandIndexWriteBack(t *testing.T) {
+	r := newGitRepo(t)
+	r.record(t)
+	index := filepath.Join(r.g, "index")
+	if err := os.WriteFile(filepath.Join(r.w, "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(index)
+	if _, err := Run(r.w, "git", "status", "--porcelain"); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(index); !bytes.Equal(before, after) {
+		t.Error("status rewrote the index")
+	}
+	if _, err := Run(r.w, "git", "add", "f"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitT(t, r.w, "diff", "--cached", "--name-only"); got != "f" {
+		t.Errorf("staged %q after git add, want f", got)
+	}
+	if _, err := os.Stat(index + ".lock"); !os.IsNotExist(err) {
+		t.Errorf("index.lock left: %v", err)
+	}
+
+	cmd, done, err := Command(r.w, "git", "rm", "-q", "--cached", "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, r.w, "reset", "-q") // the container changes the index meanwhile
+	changed, _ := os.ReadFile(index)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git rm: %v\n%s", err, out)
+	}
+	if err := done(); err == nil || !strings.Contains(err.Error(), index) {
+		t.Errorf("done: %v, want an error naming %s", err, index)
+	}
+	if now, _ := os.ReadFile(index); !bytes.Equal(now, changed) {
+		t.Error("the index was overwritten")
+	}
+}
+
+// An index the container made a fifo or a symlink is refused, without blocking on it.
+func TestCommandIndexNotAFile(t *testing.T) {
+	r := newGitRepo(t)
+	r.record(t)
+	index := filepath.Join(r.g, "index")
+	os.Remove(index)
+	if err := syscall.Mkfifo(index, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(r.w, "git", "status"); err == nil || !strings.Contains(err.Error(), index) {
+		t.Errorf("fifo: %v, want refused naming %s", err, index)
+	}
+	os.Remove(index)
+	if err := os.Symlink(filepath.Join(r.m, ".git", "index"), index); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(r.w, "git", "status"); err == nil || !strings.Contains(err.Error(), index) {
+		t.Errorf("symlink: %v, want refused naming %s", err, index)
 	}
 }

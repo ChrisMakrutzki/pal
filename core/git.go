@@ -22,12 +22,15 @@ import (
 // sandboxed worktree it runs pinned, or is refused (see Command).
 func Run(dir string, name string, args ...string) (string, error) {
 	var stderr bytes.Buffer
-	cmd, err := Command(dir, name, args...)
+	cmd, done, err := Command(dir, name, args...)
 	if err != nil {
 		return "", err
 	}
 	cmd.Stderr = &stderr
 	b, err := cmd.Output()
+	if derr := done(); err == nil && derr != nil {
+		return "", fmt.Errorf("%s %s: %v", name, strings.Join(args, " "), derr)
+	}
 	if err != nil {
 		return "", fmt.Errorf("%s %s: %s", name, strings.Join(args, " "), lastLine(stderr.String(), err))
 	}
@@ -79,11 +82,15 @@ func ProjectRoot(dir string) string {
 
 // gitOutput is the stdout of git args… run in dir through Command.
 func gitOutput(dir string, args ...string) ([]byte, error) {
-	cmd, err := Command(dir, "git", args...)
+	cmd, done, err := Command(dir, "git", args...)
 	if err != nil {
 		return nil, err
 	}
-	return cmd.Output()
+	out, err := cmd.Output()
+	if derr := done(); err == nil {
+		err = derr
+	}
+	return out, err
 }
 
 // IsRepo reports whether dir is inside a git repository.

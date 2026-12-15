@@ -143,8 +143,8 @@ func signal(in Instance, sig string) error {
 
 // restartLine is the line that starts the instance again: claude, resuming the conversation when it was saved, and for
 // one in a sandbox, wrapped in container exec for the worktree of its sandbox's record (see core.GitRecord), which its
-// cwd must lie in. The cwd comes from the container's session record, so no git runs there to find a linked worktree.
-// A space on a main checkout has no record: there git finds the checkout, as its .git is read-only in the container.
+// cwd must lie in. The cwd comes from the container's session record, so no git runs there to find the worktree; a
+// sandbox without a record (one opened before records, or a space on a main checkout, which gets none) is refused.
 func restartLine(in Instance) (string, error) {
 	argv := []string{"claude"}
 	if hasTranscript(in) { // a conversation without messages has nothing to resume
@@ -160,18 +160,14 @@ func restartLine(in Instance) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("claude %d in %s: %w", in.PID, in.Container, err)
 	}
-	var main, worktree string
-	if rec != nil {
-		if !core.Within(in.Cwd, rec.Worktree) {
-			return "", fmt.Errorf("claude %d in %s: %s is no worktree of that sandbox", in.PID, in.Container, in.Cwd)
-		}
-		main, worktree = rec.Main, rec.Worktree
-	} else {
-		var ok bool
-		if worktree, main, ok = core.Locate(in.Cwd); !ok || worktree != main || sandbox.Name(main, main) != in.Container {
-			return "", fmt.Errorf("claude %d in %s: its sandbox has no record of its worktree (%s): reopen the space", in.PID, in.Container, core.GitRecordPath(in.Container))
-		}
+	if rec == nil {
+		return "", fmt.Errorf("claude %d in %s: its sandbox has no record of its worktree (%s): reopen the space; a space on a main checkout has none, so restart its claude there by hand",
+			in.PID, in.Container, core.GitRecordPath(in.Container))
 	}
+	if !core.Within(in.Cwd, rec.Worktree) {
+		return "", fmt.Errorf("claude %d in %s: %s is no worktree of that sandbox", in.PID, in.Container, in.Cwd)
+	}
+	main, worktree := rec.Main, rec.Worktree
 	words, err := core.SandboxExec(main, worktree, argv, true)
 	if err != nil {
 		return "", err

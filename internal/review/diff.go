@@ -115,12 +115,15 @@ func (d diffSource) noun() string  { return "diff" }
 // core.Command).
 func git(root string, args ...string) (string, error) {
 	var stderr bytes.Buffer
-	cmd, err := core.Command(root, "git", append([]string{"-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false"}, args...)...)
+	cmd, done, err := core.Command(root, "git", append([]string{"-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false"}, args...)...)
 	if err != nil {
 		return "", err
 	}
 	cmd.Stderr = &stderr
 	b, err := cmd.Output()
+	if derr := done(); err == nil {
+		err = derr
+	}
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if i := strings.LastIndexByte(msg, '\n'); i >= 0 {
