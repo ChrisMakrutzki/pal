@@ -586,7 +586,8 @@ func tabNew(c *Ctx, s *Step) (any, error) {
 }
 
 // defaultAgent is the agent a task without --agent goes to: the first of host.KnownAgents that is installed, in the
-// sandbox image when worktree's config (its own, else main's) has [sandbox], else on PATH.
+// sandbox image when worktree's config (its own, else main's) has [sandbox], else on PATH. A config that can't be read
+// is an error, not the PATH agent: it may be a sandboxed one.
 func defaultAgent(main, worktree string) (string, error) {
 	sb, err := sandbox.Load(main, worktree)
 	if err != nil {
