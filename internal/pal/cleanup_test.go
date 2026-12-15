@@ -60,12 +60,12 @@ func TestClassify(t *testing.T) {
 		{open, false, "PR #8 open"},
 		{current, true, "merged into main"}, // the one it runs in goes too
 	} {
-		safe, reason, _ := classify(c, tc.w, "main", prs, map[string]bool{})
+		safe, reason, _ := classify(c, tc.w, "main", prs, map[string]string{})
 		if safe != tc.safe || !strings.Contains(reason, tc.reason) {
 			t.Errorf("%s: safe %v %q, want %v %q", tc.w.Branch, safe, reason, tc.safe, tc.reason)
 		}
 	}
-	if safe, reason, _ := classify(c, merged, "main", prs, map[string]bool{merged.Path: true}); safe || !strings.Contains(reason, "agent") {
+	if safe, reason, _ := classify(c, merged, "main", prs, map[string]string{merged.Path: "an agent is working in it"}); safe || !strings.Contains(reason, "agent") {
 		t.Errorf("busy agent: %v %q", safe, reason)
 	}
 }
@@ -158,26 +158,26 @@ func TestBusyAgentsSandboxed(t *testing.T) {
 
 	write(rec, `{"pid":12,"status":"busy","cwd":"`+wt+`/sub"}`)
 	alive = true
-	if busy := busyAgents(main, []string{wt}); !busy[wt] {
+	if busy := busyAgents(main, []string{wt}); busy[wt] == "" {
 		t.Errorf("busy, alive: %v", busy)
 	}
 	if want := []string{"container exec " + name + " kill -0 12"}; !reflect.DeepEqual(*calls, want) {
 		t.Errorf("calls %q, want %q", *calls, want)
 	}
 	alive = false
-	if busy := busyAgents(main, []string{wt}); busy[wt] {
+	if busy := busyAgents(main, []string{wt}); busy[wt] != "" {
 		t.Errorf("busy, container stopped: %v", busy)
 	}
 	*calls = nil
 	write(rec, `{"pid":12,"status":"idle","cwd":"`+wt+`"}`)
-	if busy := busyAgents(main, []string{wt}); busy[wt] || len(*calls) != 0 {
+	if busy := busyAgents(main, []string{wt}); busy[wt] != "" || len(*calls) != 0 {
 		t.Errorf("idle: %v, calls %q", busy, *calls)
 	}
 
 	plain := t.TempDir() // no [sandbox]: the host's record, as before
 	write(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", "1.json"),
 		`{"pid":`+strconv.Itoa(os.Getpid())+`,"status":"busy","cwd":"`+plain+`"}`)
-	if busy := busyAgents(plain, []string{plain}); !busy[plain] || len(*calls) != 0 {
+	if busy := busyAgents(plain, []string{plain}); busy[plain] == "" || len(*calls) != 0 {
 		t.Errorf("host record: %v, calls %q", busy, *calls)
 	}
 }
@@ -219,7 +219,7 @@ func TestBusyAgentsRecordLink(t *testing.T) {
 	hostRec := filepath.Join(t.TempDir(), "host.json")
 	write(hostRec, `{"pid":`+strconv.Itoa(os.Getpid())+`,"status":"busy","cwd":"`+plain+`"}`)
 	link(hostRec, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", "1.json"))
-	if busy := busyAgents(plain, []string{plain}); !busy[plain] || len(*calls) != 0 {
+	if busy := busyAgents(plain, []string{plain}); busy[plain] == "" || len(*calls) != 0 {
 		t.Errorf("host record through a link: %v, calls %q", busy, *calls)
 	}
 
@@ -228,8 +228,49 @@ func TestBusyAgentsRecordLink(t *testing.T) {
 	sbRec := filepath.Join(t.TempDir(), "sb.json")
 	write(sbRec, `{"pid":12,"status":"busy","cwd":"`+wt+`"}`)
 	link(sbRec, filepath.Join(sandbox.ClaudeDir(name), "sessions", "x.json"))
-	if busy := busyAgents(main, []string{wt}); busy[wt] || len(*calls) != 0 {
+	if busy := busyAgents(main, []string{wt}); busy[wt] != "" || len(*calls) != 0 {
 		t.Errorf("sandbox record through a link: %v, calls %q", busy, *calls)
+	}
+}
+
+// A worktree whose sandbox config can't be read is kept with the config error, without asking any container; one
+// with a readable config without [sandbox] in the same call is not.
+func TestBusyAgentsUnreadableConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, wt, own := filepath.Join(root, "r"), filepath.Join(root, "r.s"), filepath.Join(root, "r.o")
+	git(t, root, "init", "-q", main)
+	git(t, main, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, main, "worktree", "add", "-q", "-b", "s", wt)
+	git(t, main, "worktree", "add", "-q", "-b", "o", own)
+	write := func(path, data string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(main, core.ConfigDir, "config.toml"), "[sandbox\n")
+	write(filepath.Join(own, core.ConfigDir, "config.toml"), "")
+	calls, restore := sandbox.Fake(func([]string, string) (string, error) { return "", nil })
+	defer restore()
+
+	busy := busyAgents(main, []string{wt, own})
+	if r := busy[wt]; !strings.Contains(r, "can't tell whether the worktree is sandboxed") || !strings.Contains(r, "config.toml") ||
+		strings.Contains(r, "\n") {
+		t.Errorf("unreadable config: %q, want the config error on one line", r)
+	}
+	if r := busy[own]; r != "" {
+		t.Errorf("own readable config: %q, want not kept", r)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("calls %q, want none", *calls)
 	}
 }
 
@@ -352,5 +393,75 @@ esac
 				t.Errorf("reason %q, want the container's and the space's failure", it.Reason)
 			}
 		})
+	}
+}
+
+// space cleanup keeps a merged, clean worktree whose sandbox config can't be read, with the config error, and
+// removes nothing of it; with --dry-run it is kept too.
+func TestCleanupUnreadableConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, main, feat := filepath.Join(root, "origin.git"), filepath.Join(root, "main"), filepath.Join(root, "feat")
+	git(t, root, "init", "-q", "--bare", origin)
+	git(t, root, "clone", "-q", origin, main)
+	git(t, main, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, main, "push", "-q", "origin", "main")
+	git(t, main, "worktree", "add", "-q", "-b", "feat", feat)
+
+	bin := filepath.Join(root, "bin")
+	os.Mkdir(bin, 0o755)
+	wt := `#!/bin/sh
+case " $* " in
+*" list "*) echo '[{"branch":"main","worktree":{"path":"` + main + `"}},{"branch":"feat","worktree":{"path":"` + feat + `"}}]' ;;
+*" remove "*)
+  for a; do last=$a; done
+  exec git -C "` + main + `" worktree remove --force "$last" ;;
+*) exit 1 ;;
+esac
+`
+	for name, script := range map[string]string{"wt": wt, "gh": "#!/bin/sh\nexit 1\n"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	os.MkdirAll(filepath.Join(main, core.ConfigDir), 0o755)
+	os.WriteFile(filepath.Join(main, core.ConfigDir, "config.toml"), []byte("[sandbox\n"), 0o644)
+	os.Symlink(filepath.Join(main, core.ConfigDir), filepath.Join(feat, core.ConfigDir)) // as Prepare links it
+	os.WriteFile(filepath.Join(main, ".git", "info", "exclude"), []byte(core.ConfigDir+"\n"), 0o644)
+	calls, restore := sandbox.Fake(func([]string, string) (string, error) { return "", nil })
+	defer restore()
+
+	for _, listOnly := range []bool{true, false} {
+		var log []string
+		c := NewCtx(failCloseHost{log: &log, feat: feat}, main)
+		c.Err = io.Discard
+		list, err := cleanup(c, listOnly)
+		if err != nil {
+			t.Errorf("dry run %v: err %v, want none", listOnly, err)
+		}
+		if len(list) != 1 {
+			t.Fatalf("dry run %v: list %+v, want one item", listOnly, list)
+		}
+		if it := list[0]; it.Verdict != "kept" || !strings.HasPrefix(it.Reason, "can't tell whether the worktree is sandboxed:") {
+			t.Errorf("dry run %v: item %+v, want kept, can't tell whether the worktree is sandboxed", listOnly, it)
+		}
+		if _, err := os.Stat(feat); err != nil {
+			t.Errorf("dry run %v: worktree gone: %v", listOnly, err)
+		}
+		if _, err := core.Run(main, "git", "rev-parse", "--verify", "-q", "refs/heads/feat"); err != nil {
+			t.Errorf("dry run %v: branch gone: %v", listOnly, err)
+		}
+		if len(log) != 0 {
+			t.Errorf("dry run %v: closes %q, want none", listOnly, log)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Errorf("calls %q, want none", *calls)
 	}
 }
