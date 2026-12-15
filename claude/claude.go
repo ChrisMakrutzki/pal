@@ -81,14 +81,29 @@ func Find(app Terminals) ([]Instance, error) {
 			}
 			container = e.Container
 		}
-		if json.Unmarshal(b, &in) != nil || in.SessionID == "" || container == "" && in.PID != fg.PID ||
-			container != "" && strings.ContainsAny(in.SessionID, `/\`) {
+		if json.Unmarshal(b, &in) != nil || !validSessionID(in.SessionID) || container == "" && in.PID != fg.PID {
 			continue
 		}
 		in.Container = container // after decoding: a sandbox's record is written in its container, and may name one
 		out = append(out, in)
 	}
 	return out, nil
+}
+
+// validSessionID reports whether id is non-empty and only ASCII letters, digits and '-' (a UUID's character set).
+// The id is typed into the terminal as keystrokes by restartLine/TypeLine, where a line editor acts on control bytes
+// even inside quotes, and is used in hasTranscript's glob and path.
+func validSessionID(id string) bool {
+	if id == "" {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // Restart ends the instance and starts claude again in its terminal on the same conversation. It waits up to ten
