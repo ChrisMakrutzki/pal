@@ -220,8 +220,10 @@ func RemoveWorktree(h host.Host, w core.Worktree, force bool, mode core.BranchMo
 // DeleteWorktree removes the worktree w (see core.Remove), then its sandbox container; removed says whether the
 // worktree went, and err after that is what went wrong with the container. A sandboxed worktree (one with a record,
 // see core.GitRecord) goes only after its container is stopped (by name: its config may be gone) and its git files,
-// which the container could write, are checked against the record, since wt follows them; without force a dirty one
-// is refused first, before anything stops. Its container is then deleted by name.
+// which the container could write, are checked against the record, since wt follows them; without force a dirty one,
+// or one whose index holds a submodule, is refused first, before anything stops. One that holds a submodule once the
+// container is stopped goes with git, forced, not wt, which would run git in the submodule (see core.RemoveWithGit).
+// Its container is then deleted by name.
 func DeleteWorktree(w core.Worktree, force bool, mode core.BranchMode) (removed bool, err error) {
 	rec, err := core.RecordFor(w.Path)
 	if err != nil {
@@ -237,7 +239,17 @@ func DeleteWorktree(w core.Worktree, force bool, mode core.BranchMode) (removed 
 		}
 		return true, sandbox.Remove(sb, w.Main, w.Path)
 	}
+	holdsSubmodule := func(sub string) error {
+		return fmt.Errorf("%s holds submodule %s, whose changes pal can't check in a sandbox: remove it with --force (its submodules' uncommitted and unpushed work goes with it)",
+			core.ShortPath(w.Path), sub)
+	}
 	if !force {
+		if sub, err := core.Submodule(*rec); err != nil || sub != "" {
+			if err == nil {
+				err = holdsSubmodule(sub)
+			}
+			return false, err
+		}
 		out, err := core.Run(w.Path, "git", "status", "--porcelain")
 		if err != nil {
 			return false, err
@@ -252,7 +264,19 @@ func DeleteWorktree(w core.Worktree, force bool, mode core.BranchMode) (removed 
 	if err := core.CheckGitFiles(*rec); err != nil {
 		return false, fmt.Errorf("%w (container %s stopped, worktree kept)", err, rec.Name)
 	}
-	if err := core.Remove(w, force, mode); err != nil {
+	sub, err := core.Submodule(*rec) // the container is stopped: what it holds now is what goes
+	if err != nil {
+		return false, fmt.Errorf("%w (container %s stopped, worktree kept)", err, rec.Name)
+	}
+	switch {
+	case sub == "":
+		err = core.Remove(w, force, mode)
+	case !force:
+		return false, fmt.Errorf("%w (container %s stopped, worktree kept)", holdsSubmodule(sub), rec.Name)
+	default:
+		err = core.RemoveWithGit(w, mode)
+	}
+	if err != nil {
 		return false, fmt.Errorf("%w (container %s stopped, space left open)", err, rec.Name)
 	}
 	return true, sandbox.RemoveName(rec.Name)

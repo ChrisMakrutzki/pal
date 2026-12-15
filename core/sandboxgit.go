@@ -1,16 +1,15 @@
 package core
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
-	"syscall"
 )
 
 // GitRecord is the host's record of a sandboxed linked worktree, written when its space opens (see sandbox.Ensure):
@@ -190,176 +189,154 @@ func sameDir(a, b string) bool {
 	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
 }
 
-// Command is the command name args… to run in dir, and done, to call once it has run. In a sandboxed worktree (one
-// with a record) it is pinned: git (and the git that gh runs) gets GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE from the
-// record, whatever the worktree's .git file or git dir say, and git fetch and pull get --no-recurse-submodules. The
-// worktree's index, which its container can swap at any time, is read once into a private copy that git then uses
-// (GIT_INDEX_FILE), unsplit and never split again: what is checked is what git reads. done writes a copy git changed back (see index) and removes it.
+// Command is the command name args… to run in dir. In a sandboxed worktree (one with a record) it is pinned: git (and
+// the git that gh runs) gets GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE from the record, whatever the worktree's .git
+// file or git dir say, and config that keeps git out of submodules (see pinnedConfig). The container can put a
+// submodule in the worktree's index at any time, under config it controls, so git is run in ways that never run git
+// inside one, whatever the index holds: only the subcommands pal uses are allowed, status and diff get
+// --ignore-submodules=dirty and fetch gets --no-recurse-submodules (both beat .gitmodules, which the container
+// writes), and an argument that recurses into submodules or loosens that is refused, as are git stash but for list,
+// show and a quiet pop or apply (see gitArgs).
 // It is refused when that can't be made safe: the record can't be read, its git dirs are no real directories, the
-// main checkout's config turns on extensions.worktreeConfig, the index holds a submodule (git would run git in it,
-// unpinned, under config the container wrote), or name is wt (which ignores the pinned environment). Anywhere else it
-// is exec.Command run in dir, as it always was, and done does nothing.
-func Command(dir, name string, args ...string) (cmd *exec.Cmd, done func() error, err error) {
+// main checkout's config turns on extensions.worktreeConfig, the index is no regular file, git is asked for anything
+// else, or name is wt (which ignores the pinned environment). Anywhere else it is exec.Command run in dir, as it
+// always was.
+func Command(dir, name string, args ...string) (cmd *exec.Cmd, err error) {
 	r, err := RecordFor(dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if r == nil {
 		cmd := exec.Command(name, args...)
 		cmd.Dir = dir
-		return cmd, func() error { return nil }, nil
+		return cmd, nil
 	}
 	if name == "wt" {
-		return nil, nil, fmt.Errorf("wt refused in %s: it is a sandboxed worktree, and wt follows git files its container can change", ShortPath(r.Worktree))
+		return nil, fmt.Errorf("wt refused in %s: it is a sandboxed worktree, and wt follows git files its container can change", ShortPath(r.Worktree))
 	}
 	if err := checkGitDirs(*r); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := CheckWorktreeConfig(r.Main); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	ix, err := snapshotIndex(*r)
-	if err != nil {
-		return nil, nil, err
+	if err := checkIndex(*r); err != nil {
+		return nil, err
 	}
-	if sub, err := submodule(*r, ix.copy); err != nil || sub != "" {
-		if err == nil {
-			err = fmt.Errorf("git refused in sandboxed worktree %s: %s holds submodule %s, and git would run git in it unpinned, under config its container can write",
-				ShortPath(r.Worktree), ix.path, sub)
+	if name == "git" {
+		if args, err = gitArgs(*r, args); err != nil {
+			return nil, err
 		}
-		ix.remove()
-		return nil, nil, err
 	}
-	if name == "git" && len(args) > 0 && (args[0] == "fetch" || args[0] == "pull") {
-		// a submodule's fetchRecurseSubmodules in .gitmodules, which the container writes, beats any config
-		args = append([]string{args[0], "--no-recurse-submodules"}, args[1:]...)
-	}
-	if name == "git" { // a command that writes the index must not split the copy again
-		args = append([]string{"-c", "core.splitIndex=false"}, args...)
-	}
-	cmd = pinned(*r, ix.copy, name, args...)
+	cmd = pinned(*r, name, args...)
 	cmd.Dir = dir
-	return cmd, ix.done, nil
+	return cmd, nil
 }
 
-// pinned is git (or another command) run with the record's git dirs in its environment, and index as its index file
-// ("": the git dir's own). Optional locks are off, so git status doesn't rewrite the index just to refresh it.
-func pinned(r GitRecord, index, name string, args ...string) *exec.Cmd {
+// pinned is git (or another command) run with the record's git dirs and pinnedConfig in its environment. Optional
+// locks are off, so git status doesn't rewrite the index just to refresh it.
+func pinned(r GitRecord, name string, args ...string) *exec.Cmd {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = r.Worktree
 	cmd.Env = append(os.Environ(),
 		"GIT_DIR="+r.GitDir, "GIT_COMMON_DIR="+filepath.Join(r.Main, ".git"), "GIT_WORK_TREE="+r.Worktree, "GIT_OPTIONAL_LOCKS=0")
-	if index != "" {
-		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	n, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT")) // numbered after what the environment sets already
+	for i, kv := range pinnedConfig {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", n+i, kv[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n+i, kv[1]))
 	}
+	cmd.Env = append(cmd.Env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n+len(pinnedConfig)))
 	return cmd
 }
 
-// index is a private copy of a recorded worktree's index, taken for one pinned command.
-type index struct {
-	path, copy string // the git dir's index; the copy, in a 0700 temp dir only the host sees
-	orig       []byte // the index as copied; nil when there was none
-	base       []byte // the copy before the command ran: orig, or orig unsplit
+// pinnedConfig is set for every pinned command, through GIT_CONFIG_COUNT: it beats the user's config, and
+// .gitmodules can't set it.
+var pinnedConfig = [][2]string{
+	{"submodule.recurse", "false"},
+	{"diff.submodule", "short"},
+	{"status.submoduleSummary", "false"},
+	{"fetch.recurseSubmodules", "false"},
+	{"rebase.autoStash", "false"},
+	{"merge.autoStash", "false"},
 }
 
-// snapshotIndex copies the worktree's index: only a regular file, opened without following a symlink or blocking
-// on a fifo the container may have put there. A split index (its link extension) names a shared index in the git
-// dir, which git would read anew each time, and the container can swap: the copy is unsplit, so it holds every entry
-// itself, read once.
-func snapshotIndex(r GitRecord) (*index, error) {
-	ix := &index{path: filepath.Join(r.GitDir, "index")}
-	f, err := os.OpenFile(ix.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return nil, fmt.Errorf("git refused in sandboxed worktree %s: %s can't be read: %v", ShortPath(r.Worktree), ix.path, err)
-	default:
-		fi, err := f.Stat()
-		if err == nil && !fi.Mode().IsRegular() {
-			err = errors.New("not a regular file")
-		}
-		if err == nil {
-			ix.orig, err = io.ReadAll(f)
-		}
-		f.Close()
-		if err != nil {
-			return nil, fmt.Errorf("git refused in sandboxed worktree %s: %s can't be read: %v", ShortPath(r.Worktree), ix.path, err)
-		}
-	}
-	dir, err := os.MkdirTemp("", "pal-index-")
-	if err != nil {
-		return nil, err
-	}
-	ix.copy = filepath.Join(dir, "index")
-	ix.base = ix.orig
-	if ix.orig == nil {
-		return ix, nil
-	}
-	if err := os.WriteFile(ix.copy, ix.orig, 0o600); err != nil {
-		ix.remove()
-		return nil, err
-	}
-	if bytes.Contains(ix.orig, []byte("link")) { // maybe split (or a path holds "link"): unsplitting does no harm
-		if out, err := pinned(r, ix.copy, "git", "update-index", "--no-split-index").CombinedOutput(); err != nil {
-			ix.remove()
-			return nil, fmt.Errorf("git refused in sandboxed worktree %s: %s can't be unsplit: %v: %s", ShortPath(r.Worktree), ix.path, err, bytes.TrimSpace(out))
-		}
-		if ix.base, err = os.ReadFile(ix.copy); err != nil {
-			ix.remove()
-			return nil, err
-		}
-	}
-	return ix, nil
+// gitSubcommands are the git subcommands pal runs, or may run, in a worktree.
+var gitSubcommands = map[string]bool{
+	"rev-parse": true, "symbolic-ref": true, "branch": true, "for-each-ref": true, "remote": true, "log": true,
+	"show": true, "rev-list": true, "cherry": true, "merge-base": true, "cat-file": true, "hash-object": true,
+	"ls-files": true, "status": true, "diff": true, "fetch": true, "merge": true, "rebase": true, "stash": true,
 }
 
-func (ix *index) remove() { os.RemoveAll(filepath.Dir(ix.copy)) }
+// gitArgs are git's args for a pinned run: leading -c pairs, then an allowed subcommand, with what keeps it out of
+// submodules inserted right after it. Anything that could run git in a submodule is refused.
+func gitArgs(r GitRecord, args []string) ([]string, error) {
+	i := 0
+	for i+1 < len(args) && args[i] == "-c" {
+		i += 2
+	}
+	refused := func(sub, why string) error {
+		return fmt.Errorf("git %s refused in sandboxed worktree %s: %s", sub, ShortPath(r.Worktree), why)
+	}
+	if i >= len(args) {
+		return nil, refused("without a subcommand", "pal doesn't run it there")
+	}
+	sub, rest := args[i], args[i+1:]
+	if strings.HasPrefix(sub, "-") {
+		return nil, refused(sub, "pal runs git there only with -c options before the subcommand")
+	}
+	if !gitSubcommands[sub] {
+		return nil, refused(sub, "pal doesn't run it there")
+	}
+	for _, a := range rest {
+		for _, p := range []string{"--recurse-submodules", "--submodule", "--ignore-submodules", "--autostash"} {
+			if strings.HasPrefix(a, p) {
+				return nil, refused(sub, a+" could run git in a submodule, under config its container can write")
+			}
+		}
+	}
+	var insert string
+	switch sub {
+	case "stash":
+		verb := "push"
+		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			verb = rest[0]
+		}
+		switch verb {
+		case "list", "show":
+		case "pop", "apply": // without -q they run git status, which looks inside submodules
+			if !slices.Contains(rest, "-q") && !slices.Contains(rest, "--quiet") {
+				return nil, refused(sub, verb+" without -q runs git status, which could run git in a submodule, under config its container can write")
+			}
+		default: // push, save and create diff the worktree, which runs git status in a submodule whose commit didn't move
+			return nil, refused(sub, verb+" could run git in a submodule, under config its container can write")
+		}
+	case "status", "diff":
+		insert = "--ignore-submodules=dirty"
+	case "fetch": // a submodule's fetchRecurseSubmodules in .gitmodules beats any config
+		insert = "--no-recurse-submodules"
+	}
+	if insert == "" {
+		return args, nil
+	}
+	return slices.Concat(args[:i+1], []string{insert}, rest), nil
+}
 
-// done writes the copy back when git changed it (a merge, a rebase, a reset), as git itself does: through
-// index.lock, renamed onto the index, and only when the index is still what was copied. Otherwise git's result is
-// not written back, which is an error. The copy goes either way.
-func (ix *index) done() error {
-	defer ix.remove()
-	b, err := os.ReadFile(ix.copy)
-	if errors.Is(err, os.ErrNotExist) || err == nil && bytes.Equal(b, ix.base) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	lock := ix.path + ".lock"
-	f, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return fmt.Errorf("%s not updated: %v", ix.path, err)
-	}
-	_, err = f.Write(b)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		cur, rerr := os.ReadFile(ix.path)
-		if errors.Is(rerr, os.ErrNotExist) {
-			cur, rerr = nil, nil
-		}
-		if rerr != nil || !bytes.Equal(cur, ix.orig) {
-			err = errors.New("it changed while git ran")
-		}
-	}
-	if err == nil {
-		err = os.Rename(lock, ix.path)
-	}
-	if err != nil {
-		os.Remove(lock)
-		return fmt.Errorf("%s not updated: %v", ix.path, err)
+// checkIndex refuses a worktree whose index exists and is no regular file (a symlink, a fifo, a directory). It is
+// best effort, not a boundary: git would hang on a fifo the container put there.
+func checkIndex(r GitRecord) error {
+	index := filepath.Join(r.GitDir, "index")
+	if fi, err := os.Lstat(index); err == nil && !fi.Mode().IsRegular() || err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("git refused in sandboxed worktree %s: %s is not a regular file", ShortPath(r.Worktree), index)
 	}
 	return nil
 }
 
-// submodule is the path of a submodule (a gitlink, mode 160000) in the index file of the recorded worktree ("":
-// its git dir's own), "" when it holds none. It is read with pinned git ls-files, which runs nothing inside a
-// submodule.
-func submodule(r GitRecord, index string) (string, error) {
-	cmd := pinned(r, index, "git", "ls-files", "--stage", "-z")
-	out, err := cmd.Output()
+// Submodule is the path of a submodule (a gitlink, mode 160000) in the recorded worktree's index, "" when it holds
+// none. It is read with pinned git ls-files, which runs nothing inside a submodule.
+func Submodule(r GitRecord) (string, error) {
+	if err := checkIndex(r); err != nil {
+		return "", err
+	}
+	out, err := pinned(r, "git", "ls-files", "--stage", "-z").Output()
 	if err != nil {
 		return "", fmt.Errorf("git ls-files in sandboxed worktree %s: %v", ShortPath(r.Worktree), err)
 	}
@@ -403,9 +380,8 @@ func CheckWorktreeConfig(main string) error {
 
 // CheckGitFiles makes sure the git files of the recorded worktree say what the record does, before anything (wt
 // remove) follows them: its .git file names the recorded git dir, the git dir's commondir is the main checkout's
-// .git and its gitdir names the worktree's .git file, extensions.worktreeConfig is off, and its index holds no
-// submodule (wt would run git status in it, unpinned). Run it while the container is stopped, so they can't change
-// under it.
+// .git and its gitdir names the worktree's .git file, and extensions.worktreeConfig is off. Run it while the
+// container is stopped, so they can't change under it.
 func CheckGitFiles(r GitRecord) error {
 	changed := func(file, what string) error {
 		return fmt.Errorf("%s was changed from inside the sandbox: %s", file, what)
@@ -437,12 +413,6 @@ func CheckGitFiles(r GitRecord) error {
 		return changed(back, "it no longer names "+file)
 	}
 	if err := CheckWorktreeConfig(r.Main); err != nil {
-		return err
-	}
-	if sub, err := submodule(r, ""); err != nil || sub != "" {
-		if err == nil {
-			err = changed(filepath.Join(r.GitDir, "index"), "it holds submodule "+sub)
-		}
 		return err
 	}
 	return nil
