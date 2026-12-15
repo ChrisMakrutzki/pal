@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -169,7 +168,8 @@ func isAncestor(dir, a, b string) bool {
 // is alive in the container (asked through container exec, only for busy records; a stopped container has none).
 func busyAgents(main string, paths []string) map[string]bool {
 	out := map[string]bool{}
-	for _, s := range busyRecords(core.ClaudeDir()) {
+	host, _ := filepath.Glob(filepath.Join(core.ClaudeDir(), "sessions", "*.json"))
+	for _, s := range busyRecords(host) {
 		if syscall.Kill(s.PID, 0) != nil {
 			continue
 		}
@@ -184,7 +184,7 @@ func busyAgents(main string, paths []string) map[string]bool {
 			continue
 		}
 		name := sandbox.Name(main, p)
-		for _, s := range busyRecords(sandbox.ClaudeDir(name)) {
+		for _, s := range busyRecords(sandbox.Sessions(name)) {
 			if under(s.Cwd, p) && sandbox.Alive(name, s.PID) {
 				out[p] = true
 			}
@@ -203,12 +203,12 @@ type sessionRecord struct {
 	Status string `json:"status"`
 }
 
-// busyRecords are the busy session records in the Claude config dir dir.
-func busyRecords(dir string) []sessionRecord {
-	files, _ := filepath.Glob(filepath.Join(dir, "sessions", "*.json"))
+// busyRecords are the busy ones of the session record files (read as sandbox.ReadRecord does: a sandbox's come from
+// its container).
+func busyRecords(files []string) []sessionRecord {
 	var out []sessionRecord
 	for _, f := range files {
-		b, err := os.ReadFile(f)
+		b, err := sandbox.ReadRecord(f)
 		if err != nil {
 			continue
 		}

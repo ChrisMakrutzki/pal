@@ -503,3 +503,21 @@ func TestPsProcess(t *testing.T) {
 		t.Errorf("start %v, %v ago", start, since)
 	}
 }
+
+// A sessions dir the container made a link (to the host's records, say) has no records.
+func TestSessionsLinked(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(filepath.Join(elsewhere, "1.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ClaudeDir("pal-r-s"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(ClaudeDir("pal-r-s"), "sessions")); err != nil {
+		t.Fatal(err)
+	}
+	if got := Sessions("pal-r-s"); len(got) != 0 {
+		t.Errorf("linked sessions: %q", got)
+	}
+}

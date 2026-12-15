@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -151,5 +152,62 @@ func TestRestartOutdatedSandboxed(t *testing.T) {
 	fakeContainer(t, "")
 	if r, err := RestartOutdated(app); err != nil || len(r.Failed) != 1 || !strings.Contains(r.Failed[0], "container is not running") || len(app.typed) != 0 {
 		t.Errorf("container's claude unknown: %+v %v", r, err)
+	}
+}
+
+// rewrite sets fields of the sandboxed record that sandboxed wrote, as code in the container could.
+func rewrite(t *testing.T, name string, fields map[string]any) {
+	t.Helper()
+	path := filepath.Join(sandbox.ClaudeDir(name), "sessions", "x.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := map[string]any{}
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range fields {
+		r[k] = v
+	}
+	if b, err = json.Marshal(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The record is written in the container: it can't choose the instance's container (another, or none: the host),
+// nor a session id that leaves the projects dir.
+func TestFindSandboxedRecordCantNameAContainer(t *testing.T) {
+	_, _, name := sandboxed(t)
+	for _, c := range []string{"pal-other-x", ""} {
+		rewrite(t, name, map[string]any{"container": c, "pid": 77})
+		if ins, err := Find(&terminals{}); err != nil || len(ins) != 1 || ins[0].Container != name {
+			t.Errorf("record naming container %q: %+v %v", c, ins, err)
+		}
+	}
+	rewrite(t, name, map[string]any{"sessionId": "../../x"})
+	if ins, err := Find(&terminals{}); err != nil || len(ins) != 0 {
+		t.Errorf("session id with a /: %+v %v", ins, err)
+	}
+}
+
+// A record whose cwd is a worktree of another sandbox restarts nothing there, and stops nothing.
+func TestRestartSandboxedInAnotherWorktree(t *testing.T) {
+	_, main, name := sandboxed(t)
+	rewrite(t, name, map[string]any{"cwd": main}) // the main checkout: sandbox pal-r-r, not pal-r-r.s
+	calls := fakeContainer(t, "")
+	app := &terminals{}
+	ins, err := Find(app)
+	if err != nil || len(ins) != 1 {
+		t.Fatalf("Find: %+v %v", ins, err)
+	}
+	if err := Restart(ins[0]); err == nil || !strings.Contains(err.Error(), "no worktree of that sandbox") || len(app.typed) != 0 {
+		t.Errorf("Restart: %v, typed %q", err, app.typed)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("calls %q, want none: nothing is stopped", *calls)
 	}
 }

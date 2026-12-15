@@ -69,20 +69,23 @@ func Find(app Terminals) ([]Instance, error) {
 	var out []Instance
 	for _, fg := range fgs {
 		in := Instance{App: app, Terminal: fg.Terminal}
+		container := ""
 		b, err := os.ReadFile(filepath.Join(core.ClaudeDir(), "sessions", fmt.Sprintf("%d.json", fg.PID)))
 		if err != nil { // not claude on the host, or one too old to keep a record; maybe one in a sandbox
 			e, ok := sandbox.ExecOf(fg.PID)
 			if !ok || e.Record == "" {
 				continue
 			}
-			if b, err = os.ReadFile(e.Record); err != nil {
+			if b, err = sandbox.ReadRecord(e.Record); err != nil {
 				continue
 			}
-			in.Container = e.Container
+			container = e.Container
 		}
-		if json.Unmarshal(b, &in) != nil || in.SessionID == "" || in.Container == "" && in.PID != fg.PID {
+		if json.Unmarshal(b, &in) != nil || in.SessionID == "" || container == "" && in.PID != fg.PID ||
+			container != "" && strings.ContainsAny(in.SessionID, `/\`) {
 			continue
 		}
+		in.Container = container // after decoding: a sandbox's record is written in its container, and may name one
 		out = append(out, in)
 	}
 	return out, nil
@@ -92,6 +95,10 @@ func Find(app Terminals) ([]Instance, error) {
 // seconds for the old process to exit. A claude in a sandbox is signalled through container exec, never on the host,
 // and started again through it.
 func Restart(in Instance) error {
+	line, err := restartLine(in) // first: one that can't be restarted isn't stopped
+	if err != nil {
+		return err
+	}
 	if err := signal(in, "TERM"); err != nil {
 		return fmt.Errorf("stop claude %d: %v", in.PID, err)
 	}
@@ -105,10 +112,6 @@ func Restart(in Instance) error {
 		time.Sleep(250 * time.Millisecond)
 	}
 	time.Sleep(500 * time.Millisecond) // let the shell print its prompt
-	line, err := restartLine(in)
-	if err != nil {
-		return err
-	}
 	return in.App.TypeLine(in.Terminal, line)
 }
 
@@ -136,6 +139,9 @@ func restartLine(in Instance) (string, error) {
 	worktree, main, ok := core.Locate(in.Cwd)
 	if !ok {
 		return "", fmt.Errorf("claude %d in %s: %s is in no repository", in.PID, in.Container, in.Cwd)
+	}
+	if sandbox.Name(main, worktree) != in.Container { // the cwd comes from the container's record
+		return "", fmt.Errorf("claude %d in %s: %s is no worktree of that sandbox", in.PID, in.Container, in.Cwd)
 	}
 	words, err := core.SandboxExec(main, worktree, argv, true)
 	if err != nil {

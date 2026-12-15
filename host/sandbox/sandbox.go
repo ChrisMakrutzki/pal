@@ -540,7 +540,7 @@ func ExecOf(pid int) (e Exec, ok bool) {
 	i := 2
 	for ; i < len(f); i++ {
 		if !strings.HasPrefix(f[i], "pal-") || strings.Contains(f[i], "/") {
-			continue // no container name (see core.SandboxName)
+			continue // no container name (see core.SandboxName); without this, ".." would name an existing dir
 		}
 		if fi, err := os.Stat(stateDir(f[i])); err == nil && fi.IsDir() {
 			break
@@ -563,11 +563,10 @@ func ExecOf(pid int) (e Exec, ok bool) {
 
 // record is the session record in the sandbox name that started first at or after start less 2 s, "" when none.
 func record(name string, start time.Time) string {
-	files, _ := filepath.Glob(filepath.Join(ClaudeDir(name), "sessions", "*.json"))
 	from := start.Add(-2 * time.Second).UnixMilli()
 	best, bestAt := "", int64(0)
-	for _, f := range files {
-		b, err := os.ReadFile(f)
+	for _, f := range Sessions(name) {
+		b, err := ReadRecord(f)
 		if err != nil {
 			continue
 		}
@@ -583,6 +582,21 @@ func record(name string, start time.Time) string {
 	}
 	return best
 }
+
+// Sessions are the session records in the Claude config dir of the sandbox name; none when its sessions dir is no
+// real dir (the container could make it a link to the host's).
+func Sessions(name string) []string {
+	dir := filepath.Join(ClaudeDir(name), "sessions")
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return nil
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	return files
+}
+
+// ReadRecord reads a session record in a sandbox's Claude config dir, which its container writes: only a regular
+// file, not through a symlink, of at most 64 KiB.
+func ReadRecord(path string) ([]byte, error) { return kit.ReadRecord(path) }
 
 // ClaudeVersion is the version of the claude installed in the container name, such as 2.1.323.
 func ClaudeVersion(name string) (string, error) {

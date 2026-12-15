@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ChrisMakrutzki/pal/core"
@@ -90,7 +92,7 @@ func ClaudeStatus(pid int) (string, time.Time) {
 // RecordStatus is the status in claude's session record at path, mapped as ClaudeStatus says, and since when; ""
 // when the file can't be read.
 func RecordStatus(path string) (string, time.Time) {
-	b, err := os.ReadFile(path)
+	b, err := ReadRecord(path)
 	if err != nil {
 		return "", time.Time{}
 	}
@@ -112,6 +114,28 @@ func RecordStatus(path string) (string, time.Time) {
 		return "blocked", since
 	}
 	return r.Status, since
+}
+
+// maxRecord is the most ReadRecord reads; claude's session records are well under 1 KiB.
+const maxRecord = 64 << 10
+
+// ReadRecord reads claude's session record at path: a regular file, not reached through a symlink, of at most
+// 64 KiB. A sandbox's records are written from inside its container, so they may be anything: a link to a host file,
+// a FIFO (opened without blocking), /dev/zero.
+func ReadRecord(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxRecord+1))
+	if err == nil && len(b) > maxRecord {
+		err = fmt.Errorf("%s: over %d bytes", path, maxRecord)
+	}
+	return b, err
 }
 
 // Tail keeps the last n lines of s (all when n <= 0).
