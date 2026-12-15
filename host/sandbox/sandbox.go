@@ -560,17 +560,17 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 	if c.Memory != "" {
 		args = append(args, "--memory", c.Memory)
 	}
-	var lines, secrets, bare []string // secrets: old, new pairs for strings.NewReplacer: K=V first, then a value stderr may echo
-	for _, k := range c.Env {
-		if v, ok := os.LookupEnv(k); ok {
-			if strings.ContainsAny(v, "\n\r") { // an env file holds one raw K=V per line
-				return fmt.Errorf("sandbox: env %s has a line break, which an env file can't hold", k)
-			}
-			lines = append(lines, k+"="+v+"\n")
-			secrets = append(secrets, k+"="+v, k+"=…")
-			if len(v) >= 8 { // shorter ones would garble the message more than they hide
-				bare = append(bare, v, "…")
-			}
+	lines, err := core.SandboxEnvLines(c.Env)
+	if err != nil {
+		return err
+	}
+	var secrets, bare []string // secrets: old, new pairs for strings.NewReplacer: K=V first, then a value stderr may echo
+	for _, l := range lines {
+		kv := strings.TrimSuffix(l, "\n")
+		k, v, _ := strings.Cut(kv, "=")
+		secrets = append(secrets, kv, k+"=…")
+		if len(v) >= 8 { // shorter ones would garble the message more than they hide
+			bare = append(bare, v, "…")
 		}
 	}
 	secrets = append(secrets, bare...)
@@ -801,9 +801,10 @@ func FakeProcess(f func(pid int) (command string, start time.Time, err error)) (
 
 // ExecOf says what the host process pid runs in a sandbox; ok is false when it is no `container exec` into one. The
 // container is the first word after exec that names a sandbox state dir (a container name has no spaces, so a
-// --workdir with spaces can't pass for one); no container call is made. A claude's record is the one in its sandbox's
-// sessions that started first at or after the process (less 2 s for ps's second resolution and the VM's clock): each
-// terminal's container exec starts just before its claude, so it never takes the record of an older claude.
+// --workdir with spaces can't pass for one); the words of an --env-file path, up to --workdir, are skipped. No
+// container call is made. A claude's record is the one in its sandbox's sessions that started first at or after the
+// process (less 2 s for ps's second resolution and the VM's clock): each terminal's container exec starts just before
+// its claude, so it never takes the record of an older claude.
 func ExecOf(pid int) (e Exec, ok bool) {
 	if pid <= 0 {
 		return Exec{}, false
@@ -818,6 +819,12 @@ func ExecOf(pid int) (e Exec, ok bool) {
 	}
 	i := 2
 	for ; i < len(f); i++ {
+		if f[i] == "--env-file" { // its path, maybe split at spaces, runs up to --workdir (see core.SandboxExec)
+			for i+1 < len(f) && f[i+1] != "--workdir" {
+				i++
+			}
+			continue
+		}
 		if !strings.HasPrefix(f[i], "pal-") || strings.Contains(f[i], "/") {
 			continue // no container name (see core.SandboxName); without this, ".." would name an existing dir
 		}

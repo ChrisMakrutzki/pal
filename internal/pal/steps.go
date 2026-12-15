@@ -620,6 +620,13 @@ func agentStart(c *Ctx, s *Step) (any, error) {
 	if label == "" {
 		label = filepath.Base(words[0])
 	}
+	sb, err := sandbox.Load(c.Main, c.Worktree)
+	if err != nil {
+		return nil, err
+	}
+	if err := core.SandboxIdentity(sb); err != nil { // before anything is typed: the agent would commit as someone else
+		return nil, err
+	}
 	t := host.TerminalsAt(c.Host, c.Worktree, c.Interactive) // the worktree's space, else the one pal runs in
 	argv, err := core.SandboxExec(c.Main, c.Worktree, words, run.HasTTY(t))
 	if err != nil {

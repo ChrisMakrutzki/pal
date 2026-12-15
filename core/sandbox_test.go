@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSandboxExec(t *testing.T) {
@@ -107,5 +108,119 @@ func TestSandboxOfMainOnly(t *testing.T) {
 	sb, err = SandboxOf(main, wt)
 	if err != nil || sb == nil || sb.Image != "img" || len(sb.Mounts) != 0 {
 		t.Errorf("main sandboxed: %+v %v, want main's", sb, err)
+	}
+}
+
+// The [sandbox] env values set now go to each exec through a new 0600 env file in the sandbox's state dir, never the
+// argv: a container started earlier with other values or none runs the command with these.
+func TestSandboxExecEnvFile(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TERM", "screen")
+	main, wt := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(main, ConfigDir), 0o755)
+	os.WriteFile(filepath.Join(main, ConfigDir, "config.toml"),
+		[]byte("[sandbox]\nruntime = \"apple\"\nimage = \"img\"\nenv = [\"GIT_AUTHOR_NAME\", \"FOO\"]\n"), 0o644)
+	t.Setenv("GIT_AUTHOR_NAME", "Jane Doe")
+	t.Setenv("FOO", "") // restored after the test
+	os.Unsetenv("FOO")
+	name := SandboxName(main, wt)
+	state := StatePath("pal", "sandboxes", name)
+	argv := []string{"claude", "--model", "X"}
+
+	exec := func() string {
+		t.Helper()
+		got, err := SandboxExec(main, wt, argv, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) < 7 || got[6] != "--env-file" {
+			t.Fatalf("no --env-file: %q", got)
+		}
+		p := got[7]
+		want := append([]string{"container", "exec", "-i", "-t", "-e", "TERM=screen", "--env-file", p, "--workdir", wt, name}, argv...)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("argv %q, want %q", got, want)
+		}
+		if strings.Contains(strings.Join(got, " "), "Jane") {
+			t.Errorf("value on the argv: %q", got)
+		}
+		if !strings.HasPrefix(p, state+string(filepath.Separator)) || strings.HasPrefix(p, filepath.Join(state, "claude")+string(filepath.Separator)) {
+			t.Errorf("env file %s not in %s or in its claude dir", p, state)
+		}
+		if strings.HasPrefix(filepath.Base(p), "pal-") {
+			t.Errorf("env file %s starts with pal-", p)
+		}
+		fi, err := os.Stat(p)
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("env file mode: %v %v", fi, err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != "GIT_AUTHOR_NAME=Jane Doe\n" {
+			t.Errorf("env file holds %q", b)
+		}
+		return p
+	}
+	p1 := exec()
+	if fi, err := os.Stat(filepath.Dir(p1)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("env dir mode: %v %v", fi, err)
+	}
+	if p2 := exec(); p2 == p1 {
+		t.Errorf("two calls, one file %s", p1)
+	}
+
+	// an env file older than 24 h goes with the next write; a newer one stays
+	old := time.Now().Add(-25 * time.Hour)
+	os.Chtimes(p1, old, old)
+	p3 := exec()
+	if _, err := os.Stat(p1); !os.IsNotExist(err) {
+		t.Errorf("old env file kept: %v", err)
+	}
+	if _, err := os.Stat(p3); err != nil {
+		t.Error(err)
+	}
+
+	// SandboxLine carries it too
+	if line, err := SandboxLine(main, wt, "npm test", false); err != nil || !strings.Contains(line, "'--env-file' ") || strings.Contains(line, "Jane") {
+		t.Errorf("line: %q %v", line, err)
+	}
+
+	// a value with a line break: an error naming the variable, not its value
+	t.Setenv("GIT_AUTHOR_NAME", "Jane\nDoe")
+	if got, err := SandboxExec(main, wt, argv, true); err == nil || got != nil ||
+		err.Error() != "sandbox: env GIT_AUTHOR_NAME has a line break, which an env file can't hold" {
+		t.Errorf("line break: %q %v", got, err)
+	}
+
+	// none of env set: no file, the argv as without env
+	os.Unsetenv("GIT_AUTHOR_NAME")
+	want := append([]string{"container", "exec", "-i", "-t", "-e", "TERM=screen", "--workdir", wt, name}, argv...)
+	if got, err := SandboxExec(main, wt, argv, true); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("none set: %q %v", got, err)
+	}
+}
+
+func TestSandboxIdentity(t *testing.T) {
+	for _, k := range SandboxIdentityNames {
+		t.Setenv(k, "x")
+	}
+	all := &SandboxConfig{Env: append([]string{"FOO"}, SandboxIdentityNames...)}
+	if err := SandboxIdentity(all); err != nil {
+		t.Errorf("all set: %v", err)
+	}
+	if err := SandboxIdentity(nil); err != nil {
+		t.Errorf("no sandbox: %v", err)
+	}
+	os.Unsetenv("GIT_AUTHOR_NAME")
+	t.Setenv("GIT_COMMITTER_NAME", "")
+	want := "sandbox: GIT_AUTHOR_NAME, GIT_COMMITTER_NAME are listed in [sandbox] env but not set: the agent would commit under another identity; set them in pal's environment and try again"
+	if err := SandboxIdentity(all); err == nil || err.Error() != want {
+		t.Errorf("two missing: %v", err)
+	}
+	want = "sandbox: GIT_AUTHOR_NAME is listed in [sandbox] env but not set: the agent would commit under another identity; set it in pal's environment and try again"
+	if err := SandboxIdentity(&SandboxConfig{Env: []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL"}}); err == nil || err.Error() != want {
+		t.Errorf("one missing: %v", err)
+	}
+	// names env doesn't list aren't checked
+	if err := SandboxIdentity(&SandboxConfig{Env: []string{"GIT_AUTHOR_EMAIL", "FOO"}}); err != nil {
+		t.Errorf("not listed: %v", err)
 	}
 }

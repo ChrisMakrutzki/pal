@@ -184,7 +184,7 @@ type SandboxConfig struct {
 	Image   string   `toml:"image"`
 	CPUs    int      `toml:"cpus"`   // 0: the runtime's default
 	Memory  string   `toml:"memory"` // passed as given, e.g. "8G"; "": the runtime's default
-	Env     []string `toml:"env"`    // names of variables passed with their values from pal's environment, when set
+	Env     []string `toml:"env"`    // names of variables passed with their values from pal's environment, when set, at each exec too (see SandboxExec); listed GIT_* identity names must be set to start an agent (see SandboxIdentity)
 	Mounts  []string `toml:"mounts"` // extra host folders (~/… allowed), mounted at the same path
 }
 

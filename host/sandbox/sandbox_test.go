@@ -852,6 +852,27 @@ func TestExecOf(t *testing.T) {
 	}
 }
 
+// An exec's --env-file path, with spaces in it or not, never passes for the container: even a word of it that names
+// another sandbox's state dir is skipped.
+func TestExecOfEnvFile(t *testing.T) {
+	for _, state := range []string{t.TempDir(), filepath.Join(t.TempDir(), "my pal-other dir")} {
+		t.Setenv("XDG_STATE_HOME", state)
+		for _, name := range []string{"pal-r-s", "pal-other"} {
+			if err := os.MkdirAll(ClaudeDir(name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+		first := writeRecord(t, "pal-r-s", "first.json", t0.Add(5*time.Second))
+		envFile := filepath.Join(stateDir("pal-r-s"), "env", "env-123")
+		command := "container exec -i -t -e TERM=x --env-file " + envFile + " --workdir /a b/c pal-r-s claude --model X"
+		defer FakeProcess(func(pid int) (string, time.Time, error) { return command, t0, nil })()
+		if e, ok := ExecOf(1); !ok || e != (Exec{Container: "pal-r-s", Agent: "claude", Record: first}) {
+			t.Errorf("%s: %+v %v", command, e, ok)
+		}
+	}
+}
+
 func TestContainerHelpers(t *testing.T) {
 	var fail error
 	calls, restore := Fake(func(cmd []string, _ string) (string, error) {
