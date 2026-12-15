@@ -165,22 +165,35 @@ type RunConfig struct {
 	PortFile string `toml:"port_file" json:"port_file,omitempty"`
 }
 
-// ConfigPath is the config file for dir: its worktree's own, when there is one, else the main checkout's. "" when
-// neither exists.
+// ConfigPath is the config file for dir: its worktree's own when git does not track it, else the main checkout's. ""
+// when neither exists.
 func ConfigPath(dir string) string {
 	worktree, main, _ := Locate(dir)
 	return ConfigFile(worktree, main)
 }
 
-// ConfigFile is ConfigPath for a worktree and its main checkout that are already known.
+// ConfigFile is ConfigPath for a worktree and its main checkout that are already known: the worktree's own when git
+// does not track it, else the main checkout's. A branch's committed config is never used, so opening an untrusted
+// branch doesn't run its commands.
 func ConfigFile(worktree, main string) string {
-	for _, r := range []string{worktree, main} {
-		f := filepath.Join(r, ConfigDir, "config.toml")
-		if _, err := os.Stat(f); err == nil {
+	if worktree != main {
+		f := filepath.Join(worktree, ConfigDir, "config.toml")
+		if _, err := os.Stat(f); err == nil && !tracksConfig(worktree) {
 			return f
 		}
 	}
+	f := filepath.Join(main, ConfigDir, "config.toml")
+	if _, err := os.Stat(f); err == nil {
+		return f
+	}
 	return ""
+}
+
+// tracksConfig reports whether git in worktree tracks .pal or .pal/config.toml (committed or staged); true when git
+// fails, so an unknown config is never trusted.
+func tracksConfig(worktree string) bool {
+	out, err := Run(worktree, "git", "ls-files", "--", ConfigDir, filepath.Join(ConfigDir, "config.toml"))
+	return err != nil || out != ""
 }
 
 // MainExports is the shell prefix that gives a command the main checkout as $PAL_MAIN.

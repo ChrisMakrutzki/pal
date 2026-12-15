@@ -52,24 +52,103 @@ func TestConfigPathOnlyPal(t *testing.T) {
 	}
 }
 
-// A worktree's own .pal/config.toml comes first; without one, the main checkout's.
+// A linked worktree's own config counts only when git does not track it (nor .pal itself); a tracked one, or one git
+// can't vouch for, falls back to the main checkout's.
 func TestConfigFileWorktree(t *testing.T) {
-	dir := t.TempDir()
-	main, wt := filepath.Join(dir, "main"), filepath.Join(dir, "wt")
-	mainCfg, ownCfg := filepath.Join(main, ConfigDir, "config.toml"), filepath.Join(wt, ConfigDir, "config.toml")
-	os.MkdirAll(wt, 0o755)
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(f, s string) {
+		t.Helper()
+		os.MkdirAll(filepath.Dir(f), 0o755)
+		if err := os.WriteFile(f, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// repo is a main checkout with a linked worktree on branch feat, and their config paths.
+	repo := func() (main, wt, mainCfg, ownCfg string) {
+		t.Helper()
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		main, wt = filepath.Join(root, "repo"), filepath.Join(root, "repo.feat")
+		git(root, "init", "-q", main)
+		git(main, "commit", "-q", "--allow-empty", "-m", "base")
+		git(main, "worktree", "add", "-q", "-b", "feat", wt)
+		return main, wt, filepath.Join(main, ConfigDir, "config.toml"), filepath.Join(wt, ConfigDir, "config.toml")
+	}
+
+	main, wt, mainCfg, ownCfg := repo()
 	if got := ConfigFile(wt, main); got != "" {
 		t.Errorf("none: %q", got)
 	}
-	os.MkdirAll(filepath.Dir(mainCfg), 0o755)
-	os.WriteFile(mainCfg, []byte("issues_repo = \"a/b\"\n"), 0o644)
+	write(mainCfg, "issues_repo = \"a/b\"\n")
 	if got := ConfigFile(wt, main); got != mainCfg {
 		t.Errorf("main only: %q, want %q", got, mainCfg)
 	}
-	os.MkdirAll(filepath.Dir(ownCfg), 0o755)
-	os.WriteFile(ownCfg, []byte("issues_repo = \"o/r\"\n"), 0o644)
+	write(ownCfg, "issues_repo = \"o/r\"\n")
 	if got := ConfigFile(wt, main); got != ownCfg {
-		t.Errorf("own: %q, want %q", got, ownCfg)
+		t.Errorf("untracked own: %q, want %q", got, ownCfg)
+	}
+	git(wt, "add", ConfigDir)
+	if got := ConfigFile(wt, main); got != mainCfg {
+		t.Errorf("staged own: %q, want %q", got, mainCfg)
+	}
+	git(wt, "commit", "-q", "-m", "config")
+	if got := ConfigFile(wt, main); got != mainCfg {
+		t.Errorf("committed own: %q, want %q", got, mainCfg)
+	}
+	os.Remove(mainCfg)
+	if got := ConfigFile(wt, main); got != "" {
+		t.Errorf("committed own, no main: %q, want none", got)
+	}
+
+	// .pal a committed symlink to a committed directory: ls-files names .pal, not .pal/config.toml.
+	main, wt, mainCfg, ownCfg = repo()
+	write(mainCfg, "issues_repo = \"a/b\"\n")
+	write(filepath.Join(wt, "cfg", "config.toml"), "issues_repo = \"o/r\"\n")
+	if err := os.Symlink("cfg", filepath.Join(wt, ConfigDir)); err != nil {
+		t.Fatal(err)
+	}
+	git(wt, "add", "cfg", ConfigDir)
+	git(wt, "commit", "-q", "-m", "config")
+	if got := ConfigFile(wt, main); got != mainCfg {
+		t.Errorf("committed .pal symlink: %q, want %q", got, mainCfg)
+	}
+
+	// .pal an untracked symlink to the main checkout's, as Prepare makes it.
+	main, wt, mainCfg, ownCfg = repo()
+	write(mainCfg, "issues_repo = \"a/b\"\n")
+	if err := os.Symlink(filepath.Join(main, ConfigDir), filepath.Join(wt, ConfigDir)); err != nil {
+		t.Fatal(err)
+	}
+	if got := ConfigFile(wt, main); got != ownCfg {
+		t.Errorf("linked .pal: %q, want %q", got, ownCfg)
+	}
+	if b, err := os.ReadFile(ownCfg); err != nil || string(b) != "issues_repo = \"a/b\"\n" {
+		t.Errorf("linked .pal reads %q %v, want the main checkout's", b, err)
+	}
+
+	// The main checkout's own config counts even when tracked.
+	main, _, mainCfg, _ = repo()
+	write(mainCfg, "issues_repo = \"a/b\"\n")
+	git(main, "add", ConfigDir)
+	git(main, "commit", "-q", "-m", "config")
+	if got := ConfigFile(main, main); got != mainCfg {
+		t.Errorf("main checkout, tracked: %q, want %q", got, mainCfg)
+	}
+
+	// git fails in a worktree that isn't a repository: its config is not trusted.
+	notRepo := t.TempDir()
+	write(filepath.Join(notRepo, ConfigDir, "config.toml"), "issues_repo = \"o/r\"\n")
+	if got := ConfigFile(notRepo, main); got != mainCfg {
+		t.Errorf("git fails: %q, want %q", got, mainCfg)
 	}
 }
 

@@ -29,7 +29,8 @@ type Ctx struct {
 	Worktree string // the top of Dir's worktree, or Dir outside a repository
 	Main     string // the main checkout of Dir's repository, or Dir
 	Repo     bool   // Dir is in a git repository
-	// ConfigFile is the project's .pal/config.toml (the worktree's own, else the main checkout's); "" without one.
+	// ConfigFile is the project's .pal/config.toml (the worktree's own when git does not track it, else the main
+	// checkout's); "" without one.
 	ConfigFile string
 	// Interactive: a person at this terminal, so runs and shell steps attach to it. Otherwise (an agent, --json)
 	// nothing reads stdin and a run configuration without an app starts detached.

@@ -112,7 +112,7 @@ Every command takes `--json` for scripts and agents and `--dry-run` to print its
 
 ## Configuration
 
-A project's config is an untracked `.pal/config.toml` in its main checkout. Worktrees that pal makes link to it; a worktree with a `.pal` of its own uses that one instead.
+A project's config is an untracked `.pal/config.toml` in its main checkout. Worktrees that pal makes link to it; a worktree with an untracked `.pal` of its own uses that one instead; one the branch commits is ignored.
 
 ```toml
 [[run]]

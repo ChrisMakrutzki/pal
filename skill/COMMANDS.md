@@ -2,7 +2,7 @@
 
 ## Where they live
 
-- **Project**: an untracked `.pal/config.toml` in the main checkout. Worktrees that pal makes link `.pal` to it, and `~/.config/git/ignore` ignores it; Scripts kept in `.pal/scripts/` are reached as `"$PAL_MAIN/.pal/scripts/x.sh"`.
+- **Project**: an untracked `.pal/config.toml` in the main checkout. Worktrees that pal makes link `.pal` to it (one the branch commits is ignored), and `~/.config/git/ignore` ignores it; Scripts kept in `.pal/scripts/` are reached as `"$PAL_MAIN/.pal/scripts/x.sh"`.
 - **User**: `~/.config/pal/commands/*.toml` (or `$XDG_CONFIG_HOME/pal/commands`); `[[commands]]` tables only. When the folder or a file in it is a symlink, edit the file it points to.
 
 A project command replaces a user one of the same name, which replaces a built-in. After an edit, run `pal list`: a broken command is left out with a `warning:` line on stderr saying why. Done when it is listed and its `--dry-run` shows the steps you meant.
