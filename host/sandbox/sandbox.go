@@ -511,6 +511,11 @@ func Interrupt(name string, pid int) error {
 // config dir (ClaudeDir, made 0700), mounted at the same path and named by CLAUDE_CONFIG_DIR; the host's is never
 // mounted. The values of c.Env go to the container run through a 0600 temp file (--env-file), never the argv, and the
 // file is removed when the call returns; a value with a line break is an error.
+//
+// For a linked worktree it first writes the host's record of it (core.GitRecord: the main checkout, the worktree and
+// its git dir), which pal's own git there follows instead of the git files the container can write, also when the
+// container already runs. A record that names another git dir than the worktree's .git file does now is an error,
+// and so is a main checkout with extensions.worktreeConfig on: nothing is made or started.
 func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) error {
 	if c == nil {
 		return nil
@@ -523,6 +528,9 @@ func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) er
 		return err
 	}
 	name := Name(main, worktree)
+	if err := writeGitRecord(name, main, worktree); err != nil {
+		return err
+	}
 	st, err := status(name)
 	switch {
 	case err != nil:
@@ -597,6 +605,32 @@ func redact(err error, secrets []string) error {
 	return errors.New(strings.NewReplacer(secrets...).Replace(err.Error()))
 }
 
+// writeGitRecord writes the host's record of the linked worktree for the sandbox name, after checking that one already there
+// says the same (see Ensure). A main checkout gets none.
+func writeGitRecord(name, main, worktree string) error {
+	main, worktree = filepath.Clean(main), filepath.Clean(worktree)
+	if worktree == main {
+		return nil
+	}
+	if err := core.CheckWorktreeConfig(main); err != nil {
+		return fmt.Errorf("sandbox: %w", err)
+	}
+	gitDir, err := worktreeGitDir(filepath.Join(main, ".git"), worktree)
+	if err != nil {
+		return err
+	}
+	r := core.GitRecord{Main: main, Worktree: worktree, GitDir: gitDir}
+	old, err := core.ReadGitRecord(name)
+	if err != nil {
+		return err
+	}
+	if old != nil && (old.Main != r.Main || old.Worktree != r.Worktree || old.GitDir != r.GitDir) {
+		return fmt.Errorf("sandbox: worktree %s: its .git file no longer names the git dir recorded when its sandbox was made (%s, now %s)",
+			worktree, old.GitDir, gitDir)
+	}
+	return core.WriteGitRecord(name, r)
+}
+
 // Stop stops the space's container when it runs, for a space that closes.
 func Stop(c *core.SandboxConfig, main, worktree string) error {
 	_, err := stop(c, main, worktree)
@@ -609,11 +643,19 @@ func Remove(c *core.SandboxConfig, main, worktree string) error {
 	if c == nil {
 		return nil
 	}
-	found, err := stop(c, main, worktree)
+	if err := checkRuntime(c); err != nil {
+		return err
+	}
+	return RemoveName(Name(main, worktree))
+}
+
+// RemoveName is Remove for the container name, without a config: for a sandboxed worktree that is gone, whose config
+// may be missing or unreadable.
+func RemoveName(name string) error {
+	found, err := stopName(name)
 	if err != nil {
 		return err
 	}
-	name := Name(main, worktree)
 	if found {
 		if err := kit.Call(nil, "", "container", "delete", name); err != nil {
 			return err
@@ -631,7 +673,17 @@ func stop(c *core.SandboxConfig, main, worktree string) (found bool, err error) 
 	if err := checkRuntime(c); err != nil {
 		return false, err
 	}
-	name := Name(main, worktree)
+	return stopName(Name(main, worktree))
+}
+
+// StopName stops the container name when it runs, without a config: for a sandboxed worktree about to be removed,
+// whose config may be missing or unreadable. Stopping a stopped container, or none, does nothing.
+func StopName(name string) error {
+	_, err := stopName(name)
+	return err
+}
+
+func stopName(name string) (found bool, err error) {
 	st, err := status(name)
 	if err != nil || st == "" {
 		return false, err

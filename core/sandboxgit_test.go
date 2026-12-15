@@ -1,0 +1,337 @@
+package core
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// gitRepo is a main checkout m with a linked worktree w on branch feat, whose git dir is g, and the marker file that
+// a tampered git config would make: the paths of the fixtures below.
+type gitRepo struct {
+	m, w, g, marker string
+}
+
+func newGitRepo(t *testing.T) gitRepo {
+	t.Helper()
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := gitRepo{m: filepath.Join(root, "m"), w: filepath.Join(root, "m.feat"), marker: filepath.Join(root, "PWNED")}
+	r.g = filepath.Join(r.m, ".git", "worktrees", "m.feat")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", r.m},
+		{"-C", r.m, "commit", "-q", "--allow-empty", "-m", "base"},
+		{"-C", r.m, "worktree", "add", "-q", "-b", "feat", r.w},
+	} {
+		gitT(t, root, args...)
+	}
+	return r
+}
+
+func gitT(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// record writes the sandbox's record of the worktree, as sandbox.Ensure does.
+func (r gitRepo) record(t *testing.T) {
+	t.Helper()
+	if err := WriteGitRecord(SandboxName(r.m, r.w), GitRecord{Main: r.m, Worktree: r.w, GitDir: r.g}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// evilCopy copies the main checkout's .git to dst, with a config whose core.fsmonitor makes the marker.
+func (r gitRepo) evilCopy(t *testing.T, dst string) {
+	t.Helper()
+	if out, err := exec.Command("cp", "-R", filepath.Join(r.m, ".git"), dst).CombinedOutput(); err != nil {
+		t.Fatalf("cp: %v\n%s", err, out)
+	}
+	gitT(t, r.m, "config", "--file", filepath.Join(dst, "config"), "core.fsmonitor", "touch "+r.marker+"; false")
+}
+
+// tamper changes the worktree's git files as code in its container could: kind is commondir (the git dir's commondir
+// names a copy of .git in the worktree), gitdir (the worktree's .git file names a git dir in the worktree whose
+// commondir names the copy) or backptr (the git dir's gitdir names <w>/p/.git, a full copy of .git).
+func (r gitRepo) tamper(t *testing.T, kind string) {
+	t.Helper()
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	switch kind {
+	case "commondir":
+		r.evilCopy(t, filepath.Join(r.w, "copy"))
+		write(filepath.Join(r.g, "commondir"), filepath.Join(r.w, "copy")+"\n")
+	case "gitdir":
+		r.evilCopy(t, filepath.Join(r.w, "copy"))
+		fake := filepath.Join(r.w, "fake")
+		if out, err := exec.Command("cp", "-R", r.g, fake).CombinedOutput(); err != nil {
+			t.Fatalf("cp: %v\n%s", err, out)
+		}
+		write(filepath.Join(fake, "commondir"), filepath.Join(r.w, "copy")+"\n")
+		write(filepath.Join(r.w, ".git"), "gitdir: "+fake+"\n")
+	case "backptr":
+		if err := os.Mkdir(filepath.Join(r.w, "p"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r.evilCopy(t, filepath.Join(r.w, "p", ".git"))
+		write(filepath.Join(r.g, "gitdir"), filepath.Join(r.w, "p", ".git")+"\n")
+	default:
+		t.Fatalf("no tampering %q", kind)
+	}
+}
+
+// fired reports whether the marker was made, and removes it.
+func (r gitRepo) fired() bool {
+	_, err := os.Stat(r.marker)
+	os.Remove(r.marker)
+	return err == nil
+}
+
+// The tampered fixtures are real attacks: plain git in the worktree runs the container's config.
+func TestTamperingFires(t *testing.T) {
+	for _, kind := range []string{"commondir", "gitdir", "backptr"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newGitRepo(t)
+			r.tamper(t, kind)
+			dir := r.w
+			if kind == "backptr" { // where a listing that follows the back-pointer runs git
+				dir = filepath.Join(r.w, "p")
+			}
+			cmd := exec.Command("git", "status", "--porcelain")
+			cmd.Dir = dir
+			_ = cmd.Run()
+			if !r.fired() {
+				t.Fatal("plain git: no marker; the fixture is no attack")
+			}
+		})
+	}
+}
+
+func TestRunPinnedInSandboxedWorktree(t *testing.T) {
+	for _, kind := range []string{"commondir", "gitdir"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newGitRepo(t)
+			r.tamper(t, kind)
+			if _, err := Run(r.w, "git", "status", "--porcelain"); err != nil || !r.fired() {
+				t.Fatalf("without a record: %v, want the marker", err)
+			}
+			r.record(t)
+			sub := filepath.Join(r.w, "sub")
+			if err := os.Mkdir(sub, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{r.w, sub} {
+				if _, err := Run(dir, "git", "status", "--porcelain"); err != nil {
+					t.Errorf("status in %s: %v", dir, err)
+				}
+			}
+			if w, m, ok := Locate(sub); w != r.w || m != r.m || !ok {
+				t.Errorf("Locate = %s %s %v, want %s %s", w, m, ok, r.w, r.m)
+			}
+			if w, m, ok := Locate(r.w); w != r.w || m != r.m || !ok {
+				t.Errorf("Locate = %s %s %v, want %s %s", w, m, ok, r.w, r.m)
+			}
+			if got := ProjectRoot(r.w); got != r.m {
+				t.Errorf("ProjectRoot = %s, want %s", got, r.m)
+			}
+			if !IsRepo(r.w) {
+				t.Error("IsRepo = false")
+			}
+			if got, err := Run(r.w, "git", "branch", "--show-current"); got != "feat" || err != nil {
+				t.Errorf("branch = %q %v, want feat", got, err)
+			}
+			if r.fired() {
+				t.Error("the container's config ran on the host")
+			}
+		})
+	}
+}
+
+// Inherited GIT_DIR and friends don't take the pin's place.
+func TestRunPinnedOverridesEnv(t *testing.T) {
+	r := newGitRepo(t)
+	r.tamper(t, "commondir")
+	r.record(t)
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(r.w, "copy"))
+	t.Setenv("GIT_DIR", r.g)
+	if _, err := Run(r.w, "git", "status", "--porcelain"); err != nil || r.fired() {
+		t.Errorf("status: %v, marker: want none", err)
+	}
+}
+
+func TestRunRefusesWorktreeConfig(t *testing.T) {
+	r := newGitRepo(t)
+	other := filepath.Join(filepath.Dir(r.m), "m.other")
+	gitT(t, r.m, "worktree", "add", "-q", "-b", "other", other)
+	gitT(t, r.m, "config", "extensions.worktreeConfig", "true")
+	if err := os.WriteFile(filepath.Join(r.g, "config.worktree"), []byte("[core]\n\tfsmonitor = touch "+r.marker+"; false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(r.w, "git", "status", "--porcelain"); err != nil || !r.fired() {
+		t.Fatalf("without a record: %v, want the marker", err)
+	}
+	r.record(t)
+	if _, err := Run(r.w, "git", "status", "--porcelain"); err == nil || !strings.Contains(err.Error(), "extensions.worktreeConfig") {
+		t.Errorf("recorded: %v, want an error naming extensions.worktreeConfig", err)
+	}
+	if r.fired() {
+		t.Error("config.worktree ran on the host")
+	}
+	if got, err := Run(r.m, "git", "branch", "--show-current"); got != "main" || err != nil {
+		t.Errorf("main checkout: %q %v", got, err)
+	}
+	if got, err := Run(other, "git", "branch", "--show-current"); got != "other" || err != nil {
+		t.Errorf("unrecorded worktree: %q %v", got, err)
+	}
+	if err := CheckGitFiles(GitRecord{Main: r.m, Worktree: r.w, GitDir: r.g}); err == nil || !strings.Contains(err.Error(), "extensions.worktreeConfig") {
+		t.Errorf("CheckGitFiles: %v", err)
+	}
+}
+
+// fakeWt puts a wt on PATH that logs its arguments to the returned file.
+func fakeWt(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	log := filepath.Join(bin, "wt.log")
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "wt"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func TestRunRefusesWtInRecordedWorktree(t *testing.T) {
+	r := newGitRepo(t)
+	r.record(t)
+	log := fakeWt(t)
+	if _, err := Run(r.w, "wt", "-C", r.w, "list"); err == nil || !strings.Contains(err.Error(), "wt refused") {
+		t.Errorf("wt in the worktree: %v, want refused", err)
+	}
+	if b, _ := os.ReadFile(log); len(b) != 0 {
+		t.Errorf("wt ran: %s", b)
+	}
+	if _, err := Run(r.m, "wt", "list"); err != nil { // in the main checkout, as always
+		t.Errorf("wt in main: %v", err)
+	}
+}
+
+func TestRunUnreadableRecord(t *testing.T) {
+	r := newGitRepo(t)
+	path := GitRecordPath("pal-broken")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(r.w, "git", "status"); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("Run: %v, want an error naming %s", err, path)
+	}
+	if _, err := Worktrees(r.m); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("Worktrees: %v, want an error naming %s", err, path)
+	}
+}
+
+func TestWorktreesGit(t *testing.T) {
+	r := newGitRepo(t)
+	detached := filepath.Join(filepath.Dir(r.m), "m.detached")
+	gitT(t, r.m, "worktree", "add", "-q", "--detach", detached)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(git)+string(os.PathListSeparator)+"/bin")
+	if _, err := exec.LookPath("wt"); err == nil {
+		t.Skip("wt is next to git")
+	}
+	ws, err := Worktrees(r.m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Worktree{{detached, "", r.m}, {r.w, "feat", r.m}} // as git sorts them: by path
+	if len(ws) != 2 || ws[0] != want[0] || ws[1] != want[1] {
+		t.Errorf("Worktrees = %+v, want %+v", ws, want)
+	}
+
+	r.tamper(t, "commondir")
+	r.record(t)
+	if ws, err := Worktrees(r.m); err != nil || len(ws) != 2 {
+		t.Errorf("commondir: %+v %v", ws, err)
+	}
+	if r.fired() {
+		t.Error("commondir: the container's config ran on the host")
+	}
+}
+
+func TestWorktreesBackPointer(t *testing.T) {
+	r := newGitRepo(t)
+	r.tamper(t, "backptr")
+	if ws, err := Worktrees(r.m); err != nil || len(ws) != 1 || ws[0].Path != filepath.Join(r.w, "p") {
+		t.Errorf("without a record: %+v %v, want the copy listed", ws, err)
+	}
+	r.record(t)
+	if _, err := Worktrees(r.m); err == nil || !strings.Contains(err.Error(), r.w) {
+		t.Errorf("recorded: %v, want an error naming %s", err, r.w)
+	}
+	if r.fired() {
+		t.Error("the container's config ran on the host")
+	}
+}
+
+func TestPrepareSkipsCopyIgnoredWhenRecorded(t *testing.T) {
+	r := newGitRepo(t)
+	other := filepath.Join(filepath.Dir(r.m), "m.other")
+	gitT(t, r.m, "worktree", "add", "-q", "-b", "other", other)
+	r.record(t)
+	log := fakeWt(t)
+	for _, w := range []Worktree{{r.w, "feat", r.m}, {other, "other", r.m}} {
+		if err := Prepare(w); err != nil {
+			t.Errorf("Prepare(%s): %v", w.Path, err)
+		}
+	}
+	b, _ := os.ReadFile(log)
+	if got, want := strings.TrimSpace(string(b)), "-C "+other+" step copy-ignored --require-include"; got != want {
+		t.Errorf("wt calls %q, want %q", got, want)
+	}
+}
+
+func TestCheckGitFiles(t *testing.T) {
+	for _, tc := range []struct{ kind, file string }{
+		{"", ""},
+		{"commondir", "commondir"},
+		{"gitdir", ".git"},
+		{"backptr", "gitdir"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			r := newGitRepo(t)
+			rec := GitRecord{Main: r.m, Worktree: r.w, GitDir: r.g}
+			if tc.kind == "" {
+				if err := CheckGitFiles(rec); err != nil {
+					t.Errorf("untampered: %v", err)
+				}
+				return
+			}
+			r.tamper(t, tc.kind)
+			err := CheckGitFiles(rec)
+			if err == nil || !strings.Contains(err.Error(), tc.file+" was changed from inside the sandbox") {
+				t.Errorf("%v, want %s named", err, tc.file)
+			}
+		})
+	}
+}

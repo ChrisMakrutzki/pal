@@ -1,7 +1,6 @@
 package core
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -127,33 +126,64 @@ func cut(s string, n int) string {
 	return s
 }
 
-// Worktree is a linked worktree of a repository as `wt list` reports it.
+// Worktree is a linked worktree of a repository as `git worktree list` reports it.
 type Worktree struct {
 	Path, Branch, Main string
 }
 
-// Worktrees lists main's linked worktrees, without the main checkout.
+// Worktrees lists main's linked worktrees, without the main checkout; a detached one has Branch "". It asks git in
+// main, which runs nothing inside the worktrees. A sandboxed worktree (one with a record) that git doesn't list at
+// its path had its git dir's back-pointer redirected from inside the sandbox: that is an error, not a list.
 func Worktrees(main string) ([]Worktree, error) {
-	out, err := Run(main, "wt", "-C", main, "list", "--format=json")
+	out, err := Run(main, "git", "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return nil, err
 	}
-	var l struct {
-		Items []struct {
-			Branch   string
-			Worktree *struct{ Path string }
-		}
-	}
-	// wt list prints either {"items": [...]} or a bare array, depending on the version
-	if err := json.Unmarshal([]byte(out), &l); err != nil {
-		if err := json.Unmarshal([]byte(out), &l.Items); err != nil {
-			return nil, err
-		}
-	}
 	var ws []Worktree
-	for _, it := range l.Items {
-		if it.Worktree != nil && it.Worktree.Path != main {
-			ws = append(ws, Worktree{it.Worktree.Path, it.Branch, main})
+	var cur *Worktree
+	first, bare := true, false
+	flush := func() {
+		if cur != nil && !first && !bare && cur.Path != main {
+			ws = append(ws, *cur)
+		}
+		if cur != nil {
+			first = false
+		}
+		cur, bare = nil, false
+	}
+	for _, f := range strings.Split(out, "\x00") {
+		switch {
+		case f == "":
+			flush()
+		case strings.HasPrefix(f, "worktree "):
+			flush()
+			cur = &Worktree{Path: strings.TrimPrefix(f, "worktree "), Main: main}
+		case cur == nil:
+		case strings.HasPrefix(f, "branch refs/heads/"):
+			cur.Branch = strings.TrimPrefix(f, "branch refs/heads/")
+		case f == "bare":
+			bare = true
+		}
+	}
+	flush()
+
+	rs, err := gitRecords()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rs {
+		if !sameDir(r.Main, main) {
+			continue
+		}
+		if _, err := os.Lstat(r.Worktree); err != nil { // gone: nothing runs in it
+			continue
+		}
+		listed := false
+		for _, w := range ws {
+			listed = listed || sameDir(w.Path, r.Worktree)
+		}
+		if !listed {
+			return nil, fmt.Errorf("sandboxed worktree %s is not listed by git at its path: its git dir's gitdir was changed from inside the sandbox", r.Worktree)
 		}
 	}
 	return ws, nil

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,11 +18,14 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// Run runs name in dir and returns its trimmed stdout, or an error carrying the last line of its stderr.
+// Run runs name in dir and returns its trimmed stdout, or an error carrying the last line of its stderr. In a
+// sandboxed worktree it runs pinned, or is refused (see Command).
 func Run(dir string, name string, args ...string) (string, error) {
 	var stderr bytes.Buffer
-	cmd := exec.Command(name, args...)
-	cmd.Dir = dir
+	cmd, err := Command(dir, name, args...)
+	if err != nil {
+		return "", err
+	}
 	cmd.Stderr = &stderr
 	b, err := cmd.Output()
 	if err != nil {
@@ -50,9 +52,9 @@ func gh(dir string, out any, args ...string) error {
 }
 
 // Locate finds where dir is in one git call: the top of its worktree and the main checkout of its repository; ok is
-// false outside a repository, and both are dir.
+// false outside a repository (or where Command refuses git), and both are dir.
 func Locate(dir string) (worktree, main string, ok bool) {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").Output()
+	out, err := gitOutput(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if err != nil || len(lines) != 2 {
 		return dir, dir, false
@@ -66,13 +68,22 @@ func Locate(dir string) (worktree, main string, ok bool) {
 
 // ProjectRoot is the main checkout of dir's repository, or dir when it is not in one.
 func ProjectRoot(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	out, err := gitOutput(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err == nil {
 		if common := strings.TrimSpace(string(out)); filepath.Base(common) == ".git" {
 			return filepath.Dir(common)
 		}
 	}
 	return dir
+}
+
+// gitOutput is the stdout of git args… run in dir through Command.
+func gitOutput(dir string, args ...string) ([]byte, error) {
+	cmd, err := Command(dir, "git", args...)
+	if err != nil {
+		return nil, err
+	}
+	return cmd.Output()
 }
 
 // IsRepo reports whether dir is inside a git repository.

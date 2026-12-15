@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ChrisMakrutzki/pal/core"
 )
 
 // repo is a new git repository with one commit holding files.
@@ -264,5 +266,48 @@ func TestDiffWithoutCommits(t *testing.T) {
 	}
 	if strings.Join(paths, " ") != "a.txt b.txt" {
 		t.Errorf("files: %v", paths)
+	}
+}
+
+// In a sandboxed worktree (one with a record), the diff's git uses the recorded git dirs, not the commondir its
+// container rewrote to a copy of .git whose config runs a command.
+func TestDiffInSandboxedWorktree(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, w := filepath.Join(root, "m"), filepath.Join(root, "m.feat")
+	g, marker := filepath.Join(main, ".git", "worktrees", "m.feat"), filepath.Join(root, "PWNED")
+	if err := os.Rename(repo(t, map[string]string{"a.txt": "a\n"}), main); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, main, "worktree", "add", "-q", "-b", "feat", w)
+	write(t, w, "a.txt", "b\n")
+	copyDir := filepath.Join(w, "copy")
+	if out, err := exec.Command("cp", "-R", filepath.Join(main, ".git"), copyDir).CombinedOutput(); err != nil {
+		t.Fatalf("cp: %v\n%s", err, out)
+	}
+	gitIn(t, main, "config", "--file", filepath.Join(copyDir, "config"), "core.fsmonitor", "touch "+marker+"; false")
+	write(t, g, "commondir", copyDir+"\n")
+
+	if _, err := git(w, "diff"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("without a record: no marker; the fixture is no attack")
+	}
+	os.Remove(marker)
+
+	rec := core.GitRecord{Main: main, Worktree: w, GitDir: g}
+	if err := core.WriteGitRecord(core.SandboxName(main, w), rec); err != nil {
+		t.Fatal(err)
+	}
+	out, err := git(w, "diff")
+	if err != nil || !strings.Contains(out, "+b") {
+		t.Errorf("diff: %q %v", out, err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the container's config ran on the host")
 	}
 }

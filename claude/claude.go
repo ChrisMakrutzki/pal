@@ -142,7 +142,8 @@ func signal(in Instance, sig string) error {
 }
 
 // restartLine is the line that starts the instance again: claude, resuming the conversation when it was saved, and for
-// one in a sandbox, wrapped in container exec for the worktree of its cwd.
+// one in a sandbox, wrapped in container exec for the worktree of its sandbox's record (see core.GitRecord), which its
+// cwd must lie in. The cwd comes from the container's session record, so no git runs there to find the worktree.
 func restartLine(in Instance) (string, error) {
 	argv := []string{"claude"}
 	if hasTranscript(in) { // a conversation without messages has nothing to resume
@@ -154,13 +155,17 @@ func restartLine(in Instance) (string, error) {
 		}
 		return argv[0] + " " + core.ShellJoin(argv[1:]), nil // claude bare, so the user's alias for it still applies
 	}
-	worktree, main, ok := core.Locate(in.Cwd)
-	if !ok {
-		return "", fmt.Errorf("claude %d in %s: %s is in no repository", in.PID, in.Container, in.Cwd)
+	rec, err := core.ReadGitRecord(in.Container)
+	if err != nil {
+		return "", fmt.Errorf("claude %d in %s: %w", in.PID, in.Container, err)
 	}
-	if sandbox.Name(main, worktree) != in.Container { // the cwd comes from the container's record
+	if rec == nil {
+		return "", fmt.Errorf("claude %d in %s: its sandbox has no record of its worktree (%s): reopen the space", in.PID, in.Container, core.GitRecordPath(in.Container))
+	}
+	if !core.Within(in.Cwd, rec.Worktree) {
 		return "", fmt.Errorf("claude %d in %s: %s is no worktree of that sandbox", in.PID, in.Container, in.Cwd)
 	}
+	main, worktree := rec.Main, rec.Worktree
 	words, err := core.SandboxExec(main, worktree, argv, true)
 	if err != nil {
 		return "", err

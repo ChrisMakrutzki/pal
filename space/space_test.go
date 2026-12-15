@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,12 +39,16 @@ func (h failHost) Close(id string) error {
 }
 
 // fixture is a main checkout with a linked worktree, a fake wt on PATH (copy-ignored does nothing, remove removes
-// the worktree with git, or refuses when $WT_REFUSE is set), and a fake container CLI whose calls go to log, like
-// the host's. running is the container list says is running; fail is a container verb that fails.
+// the worktree with git, or refuses when $WT_REFUSE is set; with $WT_LOG set, each call is logged there as wt
+// <verb>), and a fake container CLI whose calls go to log, like the host's, after the wt calls logged since the last
+// one (see logWt). running is the container
+// list says is running; fail is a container verb that fails.
 type fixture struct {
 	main, worktree string
 	log            *[]string
 	w              core.Worktree
+	wtLog          string
+	wtCalls        func() // adds the wt calls logged since the last container call to log
 }
 
 func setup(t *testing.T, config string, running string, fail string) fixture {
@@ -69,7 +74,9 @@ func setup(t *testing.T, config string, running string, fail string) fixture {
 
 	bin := filepath.Join(root, "bin")
 	os.Mkdir(bin, 0o755)
+	wtLog := filepath.Join(root, "wt.log")
 	wt := `#!/bin/sh
+[ -n "$WT_LOG" ] && echo "wt $3" >> "$WT_LOG"
 case " $* " in
 *" step copy-ignored "*) exit 0 ;;
 *" remove "*)
@@ -86,7 +93,16 @@ exit 1
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
 
 	log := &[]string{}
+	seen := 0
+	wtCalls := func() { // the wt calls since the last container call, into log
+		b, _ := os.ReadFile(wtLog)
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		for ; seen < len(lines) && lines[seen] != ""; seen++ {
+			*log = append(*log, lines[seen])
+		}
+	}
 	_, restore := sandbox.Fake(func(cmd []string, _ string) (string, error) {
+		wtCalls()
 		*log = append(*log, strings.Join(cmd[:2], " "))
 		if cmd[1] == fail {
 			return "", errors.New("container " + fail + ": boom")
@@ -97,8 +113,11 @@ exit 1
 		return "[]", nil
 	})
 	t.Cleanup(restore)
-	return fixture{main, worktree, log, core.Worktree{Path: worktree, Branch: "feat", Main: main}}
+	return fixture{main, worktree, log, core.Worktree{Path: worktree, Branch: "feat", Main: main}, wtLog, wtCalls}
 }
+
+// logWt has wt's calls go to the log too.
+func (f fixture) logWt(t *testing.T) { t.Setenv("WT_LOG", f.wtLog) }
 
 const withSandbox = "[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n"
 
@@ -197,5 +216,150 @@ func TestRemoveWorktreeSandbox(t *testing.T) {
 	}
 	if len(*f.log) != 0 {
 		t.Errorf("refused removal: calls %q, want none", *f.log)
+	}
+}
+
+const container = "pal-repo-repo.feat"
+
+// record writes the sandbox's record of the worktree, as its space's open (sandbox.Ensure) does.
+func (f fixture) record(t *testing.T) {
+	t.Helper()
+	g := filepath.Join(f.main, ".git", "worktrees", "repo.feat")
+	if err := core.WriteGitRecord(container, core.GitRecord{Main: f.main, Worktree: f.worktree, GitDir: g}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tamper changes the worktree's git files as code in its container could, kind as core's tests say (commondir,
+// gitdir, backptr), each through a copy of .git whose config makes the file marker; the copies are git-ignored, so
+// the worktree stays clean.
+func (f fixture) tamper(t *testing.T, kind, marker string) {
+	t.Helper()
+	g := filepath.Join(f.main, ".git", "worktrees", "repo.feat")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cp := func(src, dst string) {
+		t.Helper()
+		if out, err := exec.Command("cp", "-R", src, dst).CombinedOutput(); err != nil {
+			t.Fatalf("cp: %v\n%s", err, out)
+		}
+	}
+	write(filepath.Join(f.main, ".git", "info", "exclude"), "/copy/\n/fake/\n/p/\n"+core.ConfigDir+"\n")
+	evil := func(dst string) {
+		t.Helper()
+		cp(filepath.Join(f.main, ".git"), dst)
+		if out, err := exec.Command("git", "config", "--file", filepath.Join(dst, "config"), "core.fsmonitor", "touch "+marker+"; false").CombinedOutput(); err != nil {
+			t.Fatalf("git config: %v\n%s", err, out)
+		}
+	}
+	switch kind {
+	case "commondir":
+		evil(filepath.Join(f.worktree, "copy"))
+		write(filepath.Join(g, "commondir"), filepath.Join(f.worktree, "copy")+"\n")
+	case "gitdir":
+		evil(filepath.Join(f.worktree, "copy"))
+		fake := filepath.Join(f.worktree, "fake")
+		cp(g, fake)
+		write(filepath.Join(fake, "commondir"), filepath.Join(f.worktree, "copy")+"\n")
+		write(filepath.Join(f.worktree, ".git"), "gitdir: "+fake+"\n")
+	case "backptr":
+		os.Mkdir(filepath.Join(f.worktree, "p"), 0o755)
+		evil(filepath.Join(f.worktree, "p", ".git"))
+		write(filepath.Join(g, "gitdir"), filepath.Join(f.worktree, "p", ".git")+"\n")
+	}
+}
+
+// A recorded worktree whose git files were changed from inside its sandbox is not removed: its container is stopped,
+// the error names the file, and wt never runs.
+func TestRemoveWorktreeSandboxTampered(t *testing.T) {
+	for _, tc := range []struct{ kind, file string }{
+		{"commondir", "commondir"},
+		{"gitdir", ".git"},
+		{"backptr", "gitdir"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			f := setup(t, withSandbox, container, "")
+			marker := filepath.Join(filepath.Dir(f.main), "PWNED")
+			f.tamper(t, tc.kind, marker)
+			cmd := exec.Command("git", "status", "--porcelain") // the fixture is an attack: plain git runs its config
+			cmd.Dir = f.worktree
+			if tc.kind == "backptr" {
+				cmd.Dir = filepath.Join(f.worktree, "p")
+			}
+			_ = cmd.Run()
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatal("plain git: no marker; the fixture is no attack")
+			}
+			os.Remove(marker)
+
+			f.record(t)
+			f.logWt(t)
+			r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchKeep)
+			f.wtCalls()
+			if r.Removed || err == nil || !strings.Contains(err.Error(), tc.file+" was changed from inside the sandbox") {
+				t.Errorf("RemoveWorktree: %+v %v, want refused naming %s", r, err, tc.file)
+			}
+			if !slices.Contains(*f.log, "container stop") || slices.Contains(*f.log, "wt remove") || slices.Contains(*f.log, "close s1") {
+				t.Errorf("calls %q, want the container stopped, no wt remove, no close", *f.log)
+			}
+			if _, err := os.Stat(f.worktree); err != nil {
+				t.Errorf("worktree gone: %v", err)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Error("the container's config ran on the host")
+			}
+		})
+	}
+}
+
+// A recorded worktree's container is stopped before wt removes the worktree, and deleted after; the record goes
+// with it.
+func TestRemoveWorktreeSandboxOrder(t *testing.T) {
+	f := setup(t, withSandbox, container, "")
+	f.record(t)
+	f.logWt(t)
+	r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchKeep)
+	if err != nil || !r.Removed {
+		t.Fatalf("RemoveWorktree: %+v %v", r, err)
+	}
+	stop, rm, del := slices.Index(*f.log, "container stop"), slices.Index(*f.log, "wt remove"), slices.Index(*f.log, "container delete")
+	if stop < 0 || rm < stop || del < rm || (*f.log)[len(*f.log)-1] != "close s1" {
+		t.Errorf("calls %q, want container stop, wt remove, container delete, close s1 in that order", *f.log)
+	}
+	if _, err := os.Stat(core.GitRecordPath(container)); !os.IsNotExist(err) {
+		t.Errorf("record left: %v", err)
+	}
+
+	// wt refuses after the stop: the container stays stopped, the space open, and the error says so
+	f = setup(t, withSandbox, container, "")
+	f.record(t)
+	t.Setenv("WT_REFUSE", "1")
+	r, err = RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchKeep)
+	if r.Removed || err == nil || !strings.Contains(err.Error(), "stopped, space left open") {
+		t.Errorf("wt refuses: %+v %v", r, err)
+	}
+	if !slices.Contains(*f.log, "container stop") || slices.Contains(*f.log, "close s1") || slices.Contains(*f.log, "container delete") {
+		t.Errorf("wt refuses: calls %q", *f.log)
+	}
+}
+
+// A dirty recorded worktree is refused before its container is stopped.
+func TestRemoveWorktreeSandboxDirty(t *testing.T) {
+	f := setup(t, withSandbox, container, "")
+	f.record(t)
+	os.WriteFile(filepath.Join(f.worktree, "new.txt"), []byte("x"), 0o644)
+	r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchKeep)
+	if r.Removed || err == nil || !strings.Contains(err.Error(), "dirty") {
+		t.Errorf("RemoveWorktree: %+v %v, want refused as dirty", r, err)
+	}
+	if slices.Contains(*f.log, "container stop") {
+		t.Errorf("calls %q, want no stop", *f.log)
+	}
+	if _, err := os.Stat(f.worktree); err != nil {
+		t.Errorf("worktree gone: %v", err)
 	}
 }

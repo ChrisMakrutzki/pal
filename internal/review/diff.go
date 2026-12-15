@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -112,11 +111,14 @@ func (d diffSource) numbers() bool { return true }
 func (d diffSource) noun() string  { return "diff" }
 
 // git runs git in root and returns its whole output, untrimmed (a diff's last line may be a blank context line),
-// or an error carrying the last line of what git said.
+// or an error carrying the last line of what git said. In a sandboxed worktree it runs pinned, or is refused (see
+// core.Command).
 func git(root string, args ...string) (string, error) {
 	var stderr bytes.Buffer
-	cmd := exec.Command("git", append([]string{"-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false"}, args...)...)
-	cmd.Dir = root
+	cmd, err := core.Command(root, "git", append([]string{"-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false"}, args...)...)
+	if err != nil {
+		return "", err
+	}
 	cmd.Stderr = &stderr
 	b, err := cmd.Output()
 	if err != nil {
