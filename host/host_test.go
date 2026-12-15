@@ -8,7 +8,7 @@ import (
 
 func TestFirstCommand(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	s := Spec{Name: "x", Tabs: []Tab{{Name: "shell", Command: "ls"}}}
+	s := Spec{Name: "🔒 x", Dir: "/w/x", Tabs: []Tab{{Name: "shell", Command: "ls"}}}
 	if c, _ := s.FirstCommand(); c != "ls" {
 		t.Errorf("no agent: %q", c)
 	}
@@ -17,8 +17,13 @@ func TestFirstCommand(t *testing.T) {
 		t.Errorf("agent: %q", c)
 	}
 	s.Task = "do it"
-	if c, _ := s.FirstCommand(); !strings.HasPrefix(c, `claude "$(cat `) {
+	c, _ := s.FirstCommand()
+	if !strings.HasPrefix(c, `claude "$(cat `) {
 		t.Errorf("task: %q", c)
+	}
+	// The task file is named after the space's folder, not its shown name, which can carry a mark.
+	if !strings.Contains(c, "/x-") || strings.Contains(c, "🔒") {
+		t.Errorf("task file: %q", c)
 	}
 }
 
