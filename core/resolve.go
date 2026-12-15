@@ -387,6 +387,29 @@ func Remove(w Worktree, force bool, mode BranchMode) error {
 	return err
 }
 
+// RemoveWithGit removes the worktree with git in the main checkout, forced, without wt (which runs git in its
+// submodules) and its hooks; mode says what happens to its branch: BranchIfMerged deletes it with git branch -d,
+// which keeps an unmerged one.
+func RemoveWithGit(w Worktree, mode BranchMode) error {
+	if w.Path == w.Main {
+		return fmt.Errorf("%s is the main checkout", ShortPath(w.Path))
+	}
+	if _, err := Run(w.Main, "git", "worktree", "remove", "--force", w.Path); err != nil {
+		return err
+	}
+	if w.Branch == "" {
+		return nil
+	}
+	switch mode {
+	case BranchDelete:
+		_, err := Run(w.Main, "git", "branch", "-D", w.Branch)
+		return err
+	case BranchIfMerged:
+		_, _ = Run(w.Main, "git", "branch", "-d", w.Branch) // refused when not merged: kept
+	}
+	return nil
+}
+
 // removeArgs are the wt arguments that remove w.
 func removeArgs(w Worktree, force bool, mode BranchMode) []string {
 	args := []string{"-C", w.Main, "remove", "--foreground", "-y"}

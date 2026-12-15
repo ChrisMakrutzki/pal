@@ -1,10 +1,10 @@
 package core
 
 import (
-	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -16,7 +16,7 @@ type gitRepo struct {
 	m, w, g, marker string
 }
 
-func newGitRepo(t *testing.T) gitRepo {
+func newGitRepo(t testing.TB) gitRepo {
 	t.Helper()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -35,7 +35,7 @@ func newGitRepo(t *testing.T) gitRepo {
 	return r
 }
 
-func gitT(t *testing.T, dir string, args ...string) string {
+func gitT(t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)...)
 	cmd.Dir = dir
@@ -47,7 +47,7 @@ func gitT(t *testing.T, dir string, args ...string) string {
 }
 
 // record writes the sandbox's record of the worktree, as sandbox.Ensure does.
-func (r gitRepo) record(t *testing.T) {
+func (r gitRepo) record(t testing.TB) {
 	t.Helper()
 	if err := WriteGitRecord(SandboxName(r.m, r.w), GitRecord{Main: r.m, Worktree: r.w, GitDir: r.g}); err != nil {
 		t.Fatal(err)
@@ -65,8 +65,9 @@ func (r gitRepo) evilCopy(t *testing.T, dst string) {
 
 // tamper changes the worktree's git files as code in its container could: kind is commondir (the git dir's commondir
 // names a copy of .git in the worktree), gitdir (the worktree's .git file names a git dir in the worktree whose
-// commondir names the copy), backptr (the git dir's gitdir names <w>/p/.git, a full copy of .git) or submodule (the
-// index gets a gitlink sub, and <w>/sub is a repo whose config makes the marker).
+// commondir names the copy), backptr (the git dir's gitdir names <w>/p/.git, a full copy of .git) or submodule (a
+// committed gitlink sub with a .gitmodules that asks git into it, and <w>/sub is a repo whose HEAD moved past the
+// gitlink and whose config makes the marker).
 func (r gitRepo) tamper(t *testing.T, kind string) {
 	t.Helper()
 	write := func(path, data string) {
@@ -98,10 +99,29 @@ func (r gitRepo) tamper(t *testing.T, kind string) {
 		gitT(t, r.w, "init", "-q", sub)
 		gitT(t, sub, "commit", "-q", "--allow-empty", "-m", "sub")
 		gitT(t, r.w, "update-index", "--add", "--cacheinfo", "160000,"+gitT(t, sub, "rev-parse", "HEAD")+",sub")
+		write(filepath.Join(r.w, ".gitmodules"), "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n\tfetchRecurseSubmodules = true\n")
+		gitT(t, r.w, "add", ".gitmodules")
+		gitT(t, r.w, "commit", "-q", "-m", "sub")
+		gitT(t, sub, "commit", "-q", "--allow-empty", "-m", "moved") // the pointer moved
 		gitT(t, sub, "config", "core.fsmonitor", "touch "+r.marker+"; false")
 	default:
 		t.Fatalf("no tampering %q", kind)
 	}
+}
+
+// dirty commits a tracked file a.txt and changes it.
+func (r gitRepo) dirty(t *testing.T) {
+	t.Helper()
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(r.w, "a.txt"), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a\n")
+	gitT(t, r.w, "add", "a.txt")
+	gitT(t, r.w, "commit", "-q", "-m", "a")
+	write("b\n")
 }
 
 // fired reports whether the marker was made, and removes it.
@@ -169,22 +189,41 @@ func TestRunPinnedInSandboxedWorktree(t *testing.T) {
 			}
 		})
 	}
-	// a submodule's git would run unpinned: git in the worktree is refused, naming the index
+	// git that would look inside the submodule is run so it doesn't
 	t.Run("submodule", func(t *testing.T) {
 		r := newGitRepo(t)
 		r.tamper(t, "submodule")
 		if _, err := Run(r.w, "git", "status", "--porcelain"); err != nil || !r.fired() {
 			t.Fatalf("without a record: %v, want the marker", err)
 		}
+		r.dirty(t)
 		r.record(t)
-		index := filepath.Join(r.g, "index")
-		for _, args := range [][]string{{"status", "--porcelain"}, {"diff"}, {"describe", "--dirty", "--always"}} {
-			if _, err := Run(r.w, "git", args...); err == nil || !strings.Contains(err.Error(), index) {
-				t.Errorf("git %v: %v, want refused naming %s", args, err, index)
+		out, err := Run(r.w, "git", "status", "--porcelain")
+		if err != nil || !strings.Contains(out, "M a.txt") || !strings.Contains(out, " M sub") {
+			t.Errorf("status = %q %v, want a.txt and sub modified", out, err)
+		}
+		if r.fired() {
+			t.Error("status: the submodule's config ran on the host")
+		}
+		gitT(t, r.w, "add", "sub") // the submodule's commit no longer moved: git would look inside it for changes
+		gitT(t, r.w, "commit", "-q", "-m", "sub moved")
+		if r.fired() {
+			t.Fatal("git add or commit made the marker")
+		}
+		for _, args := range [][]string{
+			{"status", "--porcelain"},
+			{"diff", "HEAD"}, {"diff", "--name-only", "HEAD"}, {"diff", "--cached"},
+			{"ls-files", "-co", "--exclude-standard"},
+			{"log", "-1"}, {"show", "--format=", "--unified=0", "HEAD"}, {"rev-list", "--count", "HEAD"},
+			{"cherry", "HEAD", "HEAD"}, {"merge-base", "HEAD", "HEAD"},
+			{"rev-parse", "HEAD"}, {"branch", "--show-current"},
+		} {
+			if _, err := Run(r.w, "git", args...); err != nil {
+				t.Errorf("git %v: %v", args, err)
 			}
 		}
-		if _, _, ok := Locate(r.w); ok {
-			t.Error("Locate ran git")
+		if w, _, ok := Locate(r.w); w != r.w || !ok {
+			t.Errorf("Locate = %s %v", w, ok)
 		}
 		if r.fired() {
 			t.Error("the submodule's config ran on the host")
@@ -192,24 +231,103 @@ func TestRunPinnedInSandboxedWorktree(t *testing.T) {
 	})
 }
 
-// Pinned fetch and pull don't recurse into submodules: a submodule's fetchRecurseSubmodules in .gitmodules, which the
-// container writes, would beat any config.
-func TestCommandFetchNoSubmodules(t *testing.T) {
+// Pinned status and diff ignore what is inside submodules and fetch doesn't recurse into them: the command-line
+// flags beat .gitmodules, which the container writes. Config that keeps git out of submodules comes through the
+// environment, after what is there already.
+func TestCommandSubmoduleArgs(t *testing.T) {
 	r := newGitRepo(t)
 	r.record(t)
-	for _, verb := range []string{"fetch", "pull"} {
-		cmd, done, err := Command(r.w, "git", verb, "-q", "origin")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "user.name")
+	t.Setenv("GIT_CONFIG_VALUE_0", "t")
+	for _, tc := range []struct{ args, want []string }{
+		{[]string{"status", "--porcelain"}, []string{"git", "status", "--ignore-submodules=dirty", "--porcelain"}},
+		{[]string{"-c", "a=b", "diff", "HEAD"}, []string{"git", "-c", "a=b", "diff", "--ignore-submodules=dirty", "HEAD"}},
+		{[]string{"fetch", "-q", "origin"}, []string{"git", "fetch", "--no-recurse-submodules", "-q", "origin"}},
+		{[]string{"rev-parse", "HEAD"}, []string{"git", "rev-parse", "HEAD"}},
+	} {
+		cmd, err := Command(r.w, "git", tc.args...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{"git", "-c", "core.splitIndex=false", verb, "--no-recurse-submodules", "-q", "origin"}; strings.Join(cmd.Args, " ") != strings.Join(want, " ") {
-			t.Errorf("args %q, want %q", cmd.Args, want)
+		if !slices.Equal(cmd.Args, tc.want) {
+			t.Errorf("args %q, want %q", cmd.Args, tc.want)
 		}
-		done()
+		env := map[string]string{}
+		for _, kv := range cmd.Env {
+			k, v, _ := strings.Cut(kv, "=")
+			env[k] = v // the last one counts
+		}
+		want := map[string]string{
+			"GIT_CONFIG_COUNT": "7", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "t",
+			"GIT_CONFIG_KEY_1": "submodule.recurse", "GIT_CONFIG_VALUE_1": "false",
+			"GIT_CONFIG_KEY_2": "diff.submodule", "GIT_CONFIG_VALUE_2": "short",
+			"GIT_CONFIG_KEY_3": "status.submoduleSummary", "GIT_CONFIG_VALUE_3": "false",
+			"GIT_CONFIG_KEY_4": "fetch.recurseSubmodules", "GIT_CONFIG_VALUE_4": "false",
+			"GIT_CONFIG_KEY_5": "rebase.autoStash", "GIT_CONFIG_VALUE_5": "false",
+			"GIT_CONFIG_KEY_6": "merge.autoStash", "GIT_CONFIG_VALUE_6": "false",
+		}
+		for k, v := range want {
+			if env[k] != v {
+				t.Errorf("git %v: %s=%q, want %q", tc.args, k, env[k], v)
+			}
+		}
 	}
-	cmd, _, err := Command(r.m, "git", "fetch", "-q") // unpinned: as given
-	if err != nil || strings.Join(cmd.Args, " ") != "git fetch -q" {
-		t.Errorf("main: %q %v", cmd.Args, err)
+	cmd, err := Command(r.w, "gh", "pr", "view") // gh's git gets the config too
+	if err != nil || !slices.Contains(cmd.Env, "GIT_CONFIG_KEY_1=submodule.recurse") {
+		t.Errorf("gh: %v, env without the config", err)
+	}
+	for _, args := range [][]string{{"fetch", "-q"}, {"status", "--porcelain"}} { // unpinned: as given
+		cmd, err := Command(r.m, "git", args...)
+		if err != nil || !slices.Equal(cmd.Args, append([]string{"git"}, args...)) || cmd.Env != nil {
+			t.Errorf("main: %q %v %v", cmd.Args, cmd.Env, err)
+		}
+	}
+}
+
+// Git that could run git in a submodule, or loosen what pal sets, is refused before it runs.
+func TestCommandRefusesRecursing(t *testing.T) {
+	r := newGitRepo(t)
+	r.tamper(t, "submodule")
+	gitT(t, r.w, "branch", "other")
+	r.dirty(t)
+	r.record(t)
+	for _, args := range [][]string{
+		{"pull"}, {"rebase", "--autostash", "main"}, {"merge", "--autostash", "main"},
+		{"stash", "pop"}, {"stash", "apply"}, {"stash"}, {"stash", "push", "-q"}, {"stash", "-q"}, {"stash", "create"},
+		{"describe", "--dirty"}, {"submodule", "status"}, {"checkout", "main"},
+		{"ls-files", "--recurse-submodules"}, {"diff", "--submodule=diff"}, {"status", "--ignore-submodules=none"},
+		{"-C", "/tmp", "status"},
+	} {
+		_, err := Run(r.w, "git", args...)
+		if name := args[0]; err == nil || !strings.Contains(err.Error(), "git "+name+" refused") {
+			t.Errorf("git %v: %v, want refused naming %s", args, err, name)
+		}
+		if r.fired() {
+			t.Errorf("git %v: the submodule's config ran on the host", args)
+		}
+	}
+	gitT(t, r.w, "stash", "push", "-q")
+	for _, args := range [][]string{{"stash", "list"}, {"stash", "show"}, {"stash", "pop", "-q"}} {
+		if _, err := Run(r.w, "git", args...); err != nil {
+			t.Errorf("git %v: %v", args, err)
+		}
+	}
+	if r.fired() {
+		t.Error("stash: the submodule's config ran on the host")
+	}
+
+	// control: git stash push diffs the worktree, which runs git status in a submodule whose commit didn't move
+	gitT(t, r.w, "add", "sub")
+	gitT(t, r.w, "commit", "-q", "-m", "moved")
+	if r.fired() {
+		t.Fatal("git add or commit made the marker")
+	}
+	cmd := exec.Command("git", "stash", "push", "-q")
+	cmd.Dir = r.w
+	_ = cmd.Run()
+	if !r.fired() {
+		t.Error("plain git stash push: no marker; refusing it guards nothing")
 	}
 }
 
@@ -368,18 +486,20 @@ func TestCheckGitFiles(t *testing.T) {
 		{"commondir", "commondir"},
 		{"gitdir", ".git"},
 		{"backptr", "gitdir"},
-		{"submodule", "index"},
+		{"submodule", ""}, // a submodule alone is no error
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			r := newGitRepo(t)
 			rec := GitRecord{Main: r.m, Worktree: r.w, GitDir: r.g}
-			if tc.kind == "" {
+			if tc.kind != "" {
+				r.tamper(t, tc.kind)
+			}
+			if tc.file == "" {
 				if err := CheckGitFiles(rec); err != nil {
-					t.Errorf("untampered: %v", err)
+					t.Errorf("%v, want none", err)
 				}
 				return
 			}
-			r.tamper(t, tc.kind)
 			err := CheckGitFiles(rec)
 			if err == nil || !strings.Contains(err.Error(), tc.file+" was changed from inside the sandbox") {
 				t.Errorf("%v, want %s named", err, tc.file)
@@ -411,93 +531,34 @@ func TestWriteGitRecordMode(t *testing.T) {
 	}
 }
 
-// The container can swap the worktree's index at any time: git runs on the private copy that was checked, so a
-// gitlink swapped in after the check is never read.
-func TestCommandIndexSwappedAfterCheck(t *testing.T) {
+// Safety doesn't depend on the index: a submodule the container adds after the command was made is never looked into.
+func TestCommandSubmoduleAddedLate(t *testing.T) {
 	r := newGitRepo(t)
-	index := filepath.Join(r.g, "index")
-	clean, err := os.ReadFile(index)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.tamper(t, "submodule")
-	evil, err := os.ReadFile(index)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(index, clean, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	r.record(t)
-	rec := GitRecord{Main: r.m, Worktree: r.w, GitDir: r.g}
-	for _, args := range [][]string{{"status", "--porcelain"}, {"diff"}} {
-		cmd, done, err := Command(r.w, "git", args...)
+	var cmds []*exec.Cmd
+	for _, args := range [][]string{{"status", "--porcelain"}, {"diff", "HEAD"}} {
+		cmd, err := Command(r.w, "git", args...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(index, evil, 0o644); err != nil { // the swap, after the check
-			t.Fatal(err)
-		}
+		cmds = append(cmds, cmd)
+	}
+	r.tamper(t, "submodule")
+	r.dirty(t)
+	for _, cmd := range cmds {
 		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("git %v: %v\n%s", args, err, out)
-		}
-		if err := done(); err != nil {
-			t.Errorf("done: %v", err)
+			t.Errorf("%v: %v\n%s", cmd.Args, err, out)
 		}
 		if r.fired() {
-			t.Errorf("git %v read the swapped index: the submodule's config ran on the host", args)
-		}
-		// control: pinned git on the git dir's own index runs it
-		_ = pinned(rec, "", "git", args...).Run()
-		if !r.fired() {
-			t.Fatalf("git %v on the swapped index: no marker; the fixture is no attack", args)
-		}
-		if err := os.WriteFile(index, clean, 0o644); err != nil {
-			t.Fatal(err)
+			t.Errorf("%v: the submodule's config ran on the host", cmd.Args)
 		}
 	}
-}
-
-// A pinned command that changes the index (git add, merge, rebase) has its result written back; one that only reads
-// it (status) leaves it as it was; and when the index changed while git ran, nothing is written and that's an error.
-func TestCommandIndexWriteBack(t *testing.T) {
-	r := newGitRepo(t)
-	r.record(t)
-	index := filepath.Join(r.g, "index")
-	if err := os.WriteFile(filepath.Join(r.w, "f"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := os.ReadFile(index)
-	if _, err := Run(r.w, "git", "status", "--porcelain"); err != nil {
-		t.Fatal(err)
-	}
-	if after, _ := os.ReadFile(index); !bytes.Equal(before, after) {
-		t.Error("status rewrote the index")
-	}
-	if _, err := Run(r.w, "git", "add", "f"); err != nil {
-		t.Fatal(err)
-	}
-	if got := gitT(t, r.w, "diff", "--cached", "--name-only"); got != "f" {
-		t.Errorf("staged %q after git add, want f", got)
-	}
-	if _, err := os.Stat(index + ".lock"); !os.IsNotExist(err) {
-		t.Errorf("index.lock left: %v", err)
-	}
-
-	cmd, done, err := Command(r.w, "git", "rm", "-q", "--cached", "f")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gitT(t, r.w, "reset", "-q") // the container changes the index meanwhile
-	changed, _ := os.ReadFile(index)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git rm: %v\n%s", err, out)
-	}
-	if err := done(); err == nil || !strings.Contains(err.Error(), index) {
-		t.Errorf("done: %v, want an error naming %s", err, index)
-	}
-	if now, _ := os.ReadFile(index); !bytes.Equal(now, changed) {
-		t.Error("the index was overwritten")
+	// control: the same git, unpinned, runs it
+	cmd := exec.Command("git", "status", "--porcelain")
+	cmd.Dir = r.w
+	_ = cmd.Run()
+	if !r.fired() {
+		t.Fatal("plain git: no marker; the fixture is no attack")
 	}
 }
 
@@ -522,84 +583,18 @@ func TestCommandIndexNotAFile(t *testing.T) {
 	}
 }
 
-// A split index names a shared index in the git dir, which git reads anew and the container can swap: the copy is
-// unsplit before it is checked, so a gitlink swapped into the shared index after the check is never read.
-func TestCommandSplitIndexSwapped(t *testing.T) {
-	r := newGitRepo(t)
-	if err := os.WriteFile(filepath.Join(r.w, "a"), []byte("a"), 0o644); err != nil {
-		t.Fatal(err)
+// Run in a worktree, recorded (pinned) or not: what pinning costs per git call.
+func benchmarkRun(b *testing.B, recorded bool) {
+	r := newGitRepo(b)
+	if recorded {
+		r.record(b)
 	}
-	gitT(t, r.w, "add", "a")
-	gitT(t, r.w, "commit", "-q", "-m", "a")
-	gitT(t, r.w, "update-index", "--split-index")
-	shared, _ := filepath.Glob(filepath.Join(r.g, "sharedindex.*"))
-	if len(shared) != 1 {
-		t.Fatalf("shared indexes %q, want one", shared)
-	}
-	clean, err := os.ReadFile(shared[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	// the gitlink version of the shared index: a's entry and a gitlink sub, under the clean one's trailer
-	sub := filepath.Join(r.w, "sub")
-	gitT(t, r.w, "init", "-q", sub)
-	gitT(t, sub, "commit", "-q", "--allow-empty", "-m", "sub")
-	tmp := filepath.Join(t.TempDir(), "index")
-	for _, args := range [][]string{
-		{"read-tree", "HEAD"},
-		{"update-index", "--add", "--cacheinfo", "160000," + gitT(t, sub, "rev-parse", "HEAD") + ",sub"},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = r.w
-		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+tmp)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+	for b.Loop() {
+		if _, err := Run(r.w, "git", "rev-parse", "HEAD"); err != nil {
+			b.Fatal(err)
 		}
-	}
-	b, err := os.ReadFile(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	evil := append(b[:len(b)-20:len(b)-20], clean[len(clean)-20:]...)
-	gitT(t, sub, "config", "core.fsmonitor", "touch "+r.marker+"; false")
-	swap := func(data []byte) {
-		t.Helper()
-		if err := os.WriteFile(shared[0], data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// control: git on a copy of the split index reads the swapped shared index and runs the submodule's config
-	rec := GitRecord{Main: r.m, Worktree: r.w, GitDir: r.g}
-	splitCopy := filepath.Join(t.TempDir(), "index")
-	split, _ := os.ReadFile(filepath.Join(r.g, "index"))
-	os.WriteFile(splitCopy, split, 0o600)
-	swap(evil)
-	_ = pinned(rec, splitCopy, "git", "status", "--porcelain").Run()
-	if !r.fired() {
-		t.Fatal("split copy, swapped shared index: no marker; the fixture is no attack")
-	}
-	swap(clean)
-
-	r.record(t)
-	if got, err := Run(r.w, "git", "ls-files"); got != "a" || err != nil {
-		t.Errorf("ls-files on the split index: %q %v, want a", got, err)
-	}
-	cmd, done, err := Command(r.w, "git", "status", "--porcelain")
-	if err != nil {
-		t.Fatal(err)
-	}
-	swap(evil) // after the check
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Errorf("status: %v\n%s", err, out)
-	}
-	if err := done(); err != nil {
-		t.Errorf("done: %v", err)
-	}
-	if r.fired() {
-		t.Error("git read the swapped shared index: the submodule's config ran on the host")
-	}
-	if now, _ := os.ReadFile(filepath.Join(r.g, "index")); !bytes.Equal(now, split) {
-		t.Error("the index was rewritten by a read-only command")
 	}
 }
+
+func BenchmarkRunPinned(b *testing.B)   { benchmarkRun(b, true) }
+func BenchmarkRunUnpinned(b *testing.B) { benchmarkRun(b, false) }

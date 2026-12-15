@@ -296,14 +296,12 @@ func (f fixture) tamper(t *testing.T, kind, marker string) {
 }
 
 // A recorded worktree whose git files were changed from inside its sandbox is not removed: its container is stopped,
-// the error names the file, and wt never runs. A submodule in its index is checked after the stop with force; without
-// it, the dirty check's git is refused already, before anything stops.
+// the error names the file, and wt never runs.
 func TestRemoveWorktreeSandboxTampered(t *testing.T) {
 	for _, tc := range []struct{ kind, file string }{
 		{"commondir", "commondir"},
 		{"gitdir", ".git"},
 		{"backptr", "gitdir"},
-		{"submodule", "index"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			f := setup(t, withSandbox, container, "")
@@ -322,15 +320,7 @@ func TestRemoveWorktreeSandboxTampered(t *testing.T) {
 
 			f.record(t)
 			f.logWt(t)
-			force := tc.kind == "submodule"
-			if force {
-				r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchKeep)
-				f.wtCalls()
-				if r.Removed || err == nil || !strings.Contains(err.Error(), filepath.Join(f.main, ".git", "worktrees", "repo.feat", "index")) || len(*f.log) != 0 {
-					t.Errorf("no force: %+v %v, calls %q; want refused naming the index, before any call", r, err, *f.log)
-				}
-			}
-			r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, force, core.BranchKeep)
+			r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchKeep)
 			f.wtCalls()
 			if r.Removed || err == nil || !strings.Contains(err.Error(), tc.file+" was changed from inside the sandbox") {
 				t.Errorf("RemoveWorktree: %+v %v, want refused naming %s", r, err, tc.file)
@@ -345,6 +335,51 @@ func TestRemoveWorktreeSandboxTampered(t *testing.T) {
 				t.Error("the container's config ran on the host")
 			}
 		})
+	}
+}
+
+// A recorded worktree whose index holds a submodule is refused without force, before anything stops: pal can't check
+// the submodule's changes. With force it goes with git, not wt, which would run git in the submodule.
+func TestRemoveWorktreeSandboxSubmodule(t *testing.T) {
+	for _, mode := range []core.BranchMode{core.BranchKeep, core.BranchDelete} {
+		f := setup(t, withSandbox, container, "")
+		marker := filepath.Join(filepath.Dir(f.main), "PWNED")
+		f.tamper(t, "submodule", marker)
+		f.record(t)
+		f.logWt(t)
+		branchThere := func() bool {
+			return exec.Command("git", "-C", f.main, "rev-parse", "--verify", "-q", "refs/heads/feat").Run() == nil
+		}
+
+		r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, mode)
+		f.wtCalls()
+		if r.Removed || err == nil || !strings.Contains(err.Error(), "submodule sub") || !strings.Contains(err.Error(), "--force") || len(*f.log) != 0 {
+			t.Errorf("no force: %+v %v, calls %q; want refused naming sub and --force, before any call", r, err, *f.log)
+		}
+		if _, err := os.Stat(f.worktree); err != nil {
+			t.Errorf("no force: worktree gone: %v", err)
+		}
+
+		r, err = RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, true, mode)
+		f.wtCalls()
+		if err != nil || !r.Removed {
+			t.Errorf("force: %+v %v", r, err)
+		}
+		if !slices.Contains(*f.log, "container stop") || !slices.Contains(*f.log, "container delete") || slices.Contains(*f.log, "wt remove") {
+			t.Errorf("force: calls %q, want the container stopped and deleted, no wt remove", *f.log)
+		}
+		if _, err := os.Stat(f.worktree); !os.IsNotExist(err) {
+			t.Errorf("force: worktree left: %v", err)
+		}
+		if out, _ := exec.Command("git", "-C", f.main, "worktree", "list").Output(); strings.Contains(string(out), f.worktree) {
+			t.Errorf("force: git still lists the worktree:\n%s", out)
+		}
+		if got, want := branchThere(), mode == core.BranchKeep; got != want {
+			t.Errorf("force, mode %d: branch there %v, want %v", mode, got, want)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Error("the submodule's config ran on the host")
+		}
 	}
 }
 

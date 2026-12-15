@@ -312,8 +312,8 @@ func TestDiffInSandboxedWorktree(t *testing.T) {
 	}
 }
 
-// A submodule the container added to a sandboxed worktree's index would run its own config: the diff is refused,
-// naming the index.
+// A submodule the container added to a sandboxed worktree's index would run its own config: the diff runs without
+// looking inside it.
 func TestDiffInSandboxedWorktreeSubmodule(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -348,8 +348,8 @@ func TestDiffInSandboxedWorktreeSubmodule(t *testing.T) {
 	if err := core.WriteGitRecord(core.SandboxName(main, w), core.GitRecord{Main: main, Worktree: w, GitDir: g}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := git(w, "diff"); err == nil || !strings.Contains(err.Error(), filepath.Join(g, "index")) {
-		t.Errorf("diff: %v, want refused naming the index", err)
+	if out, err := git(w, "diff"); err != nil || !strings.Contains(out, "+b") {
+		t.Errorf("diff: %q %v, want the a.txt change", out, err)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the submodule's config ran on the host")
