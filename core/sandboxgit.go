@@ -29,15 +29,19 @@ func GitRecordPath(name string) string { return StatePath("pal", "sandboxes", na
 
 // WriteGitRecord writes the record of the sandbox name, 0600.
 func WriteGitRecord(name string, r GitRecord) error {
-	b, err := json.Marshal(r)
+	return writeRecord(GitRecordPath(name), r)
+}
+
+// writeRecord writes v as JSON to path, 0600: through a new temp file next to it, renamed onto it.
+func writeRecord(path string, v any) error {
+	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	path := GitRecordPath(name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), "git.json.*") // new, 0600
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*") // new, 0600
 	if err != nil {
 		return err
 	}
@@ -75,6 +79,43 @@ func readGitRecord(path string) (*GitRecord, error) {
 	}
 	r.Name = filepath.Base(filepath.Dir(path))
 	return &r, nil
+}
+
+// CheckoutRecordPath is the host's record of the main checkout that the sandbox name (a container name) was opened
+// for, when its space is on the main checkout rather than a linked worktree: next to GitRecordPath, not mounted. It is
+// no GitRecord: git in a main checkout isn't pinned, and only claude restart reads it.
+func CheckoutRecordPath(name string) string {
+	return StatePath("pal", "sandboxes", name, "checkout.json")
+}
+
+type checkoutRecord struct {
+	Main string `json:"main"`
+}
+
+// WriteCheckoutRecord writes the record of the main checkout main for the sandbox name, 0600.
+func WriteCheckoutRecord(name, main string) error {
+	return writeRecord(CheckoutRecordPath(name), checkoutRecord{Main: main})
+}
+
+// ReadCheckoutRecord is the main checkout recorded for the sandbox name; "" when there is no record. One that can't
+// be read is an error naming the file.
+func ReadCheckoutRecord(name string) (string, error) {
+	path := CheckoutRecordPath(name)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	var r checkoutRecord
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if err == nil && r.Main == "" {
+		err = errors.New("main missing")
+	}
+	if err != nil {
+		return "", fmt.Errorf("sandbox record %s can't be read: %v", path, err)
+	}
+	return r.Main, nil
 }
 
 // gitRecords are the records of all sandboxes; one that can't be read is an error. They are read anew on every

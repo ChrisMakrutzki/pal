@@ -515,7 +515,8 @@ func Interrupt(name string, pid int) error {
 // For a linked worktree it first writes the host's record of it (core.GitRecord: the main checkout, the worktree and
 // its git dir), which pal's own git there follows instead of the git files the container can write, also when the
 // container already runs. A record that names another git dir than the worktree's .git file does now is an error,
-// and so is a main checkout with extensions.worktreeConfig on: nothing is made or started.
+// and so is a main checkout with extensions.worktreeConfig on: nothing is made or started. For a main checkout it
+// writes a record of the checkout instead (core.CheckoutRecordPath), which claude restart reads; it pins no git.
 func Ensure(c *core.SandboxConfig, main, worktree string, allowDirs []string) error {
 	if c == nil {
 		return nil
@@ -606,11 +607,11 @@ func redact(err error, secrets []string) error {
 }
 
 // writeGitRecord writes the host's record of the linked worktree for the sandbox name, after checking that one already there
-// says the same (see Ensure). A main checkout gets none.
+// says the same (see Ensure). A main checkout gets a record of the checkout instead (core.WriteCheckoutRecord).
 func writeGitRecord(name, main, worktree string) error {
 	main, worktree = filepath.Clean(main), filepath.Clean(worktree)
 	if worktree == main {
-		return nil
+		return core.WriteCheckoutRecord(name, main)
 	}
 	if err := core.CheckWorktreeConfig(main); err != nil {
 		return fmt.Errorf("sandbox: %w", err)

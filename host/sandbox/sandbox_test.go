@@ -834,6 +834,55 @@ func TestEnsureRecordsGitDir(t *testing.T) {
 	}
 }
 
+// A main checkout gets a record of the checkout, which is no git record: git there stays unpinned.
+func TestEnsureRecordsMainCheckout(t *testing.T) {
+	_, main, _ := repo(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c := &core.SandboxConfig{Runtime: "apple", Image: "img"}
+	name := Name(main, main)
+	fake(t, nil, "")
+	if err := Ensure(c, main, main, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := core.CheckoutRecordPath(name)
+	fi, err := os.Stat(path)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("record: %v %v, want a 0600 file", fi, err)
+	}
+	if got, err := core.ReadCheckoutRecord(name); err != nil || got != main {
+		t.Errorf("record %q %v, want %s", got, err, main)
+	}
+	mounts, err := Mounts(c, main, main, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range append(mounts, Mount{Path: ClaudeDir(name)}) {
+		if core.Within(path, m.Path) {
+			t.Errorf("record %s is inside mount %s", path, m.Path)
+		}
+	}
+
+	// the container is running: the record is written all the same
+	os.Remove(path)
+	fake(t, map[string]string{name: "running"}, "")
+	if err := Ensure(c, main, main, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("running: no record: %v", err)
+	}
+
+	if r, err := core.ReadGitRecord(name); r != nil || err != nil {
+		t.Errorf("git record %+v %v, want none", r, err)
+	}
+	if r, err := core.RecordFor(main); r != nil || err != nil {
+		t.Errorf("RecordFor(main) %+v %v, want none", r, err)
+	}
+	if _, err := core.Worktrees(main); err != nil {
+		t.Errorf("Worktrees: %v", err)
+	}
+}
+
 func TestEnsureRefusesWorktreeConfig(t *testing.T) {
 	_, main, worktree := repo(t)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
