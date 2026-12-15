@@ -6,8 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ChrisMakrutzki/pal/core"
 )
@@ -160,11 +162,15 @@ func TestEnsure(t *testing.T) {
 	}
 	vol := func(p string) string { return "--volume " + p + ":" + p }
 	tasks := filepath.Join(state, "wtspace", "tasks")
-	run := "container run --detach --name " + name + " --cpus 4 --memory 8G --env PAL_TEST_SET=v=1 " +
-		strings.Join([]string{vol(worktree), vol(filepath.Join(main, ".git")), vol(filepath.Join(main, core.ConfigDir)), vol(tasks)}, " ") +
+	dir := filepath.Join(state, "pal", "sandboxes", name, "claude")
+	run := "container run --detach --name " + name + " --cpus 4 --memory 8G --env PAL_TEST_SET=v=1 --env CLAUDE_CONFIG_DIR=" + dir + " " +
+		strings.Join([]string{vol(worktree), vol(filepath.Join(main, ".git")), vol(filepath.Join(main, core.ConfigDir)), vol(tasks), vol(dir)}, " ") +
 		" ubuntu:24.04 sleep infinity"
 	if want := []string{list, run}; !reflect.DeepEqual(*calls, want) {
 		t.Errorf("missing:\n got %q\nwant %q", *calls, want)
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("claude dir: %v %v, want a 0700 dir", fi, err)
 	}
 
 	bare := &core.SandboxConfig{Runtime: "apple", Image: "img"}
@@ -172,7 +178,8 @@ func TestEnsure(t *testing.T) {
 	if err := Ensure(bare, main, main, nil); err != nil {
 		t.Fatal(err)
 	}
-	if want := "container run --detach --name " + Name(main, main) + " " + vol(main) + " " + vol(tasks) + " img sleep infinity"; len(*calls) != 2 || (*calls)[1] != want {
+	mainDir := ClaudeDir(Name(main, main))
+	if want := "container run --detach --name " + Name(main, main) + " --env CLAUDE_CONFIG_DIR=" + mainDir + " " + vol(main) + " " + vol(tasks) + " " + vol(mainDir) + " img sleep infinity"; len(*calls) != 2 || (*calls)[1] != want {
 		t.Errorf("no cpus, memory or env: %q, want %q", *calls, want)
 	}
 
@@ -211,9 +218,17 @@ func TestEnsure(t *testing.T) {
 }
 
 func TestStopRemove(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	c := &core.SandboxConfig{Runtime: "apple", Image: "img"}
 	main, worktree := "/x/pal", "/x/pal.feat"
 	name := Name(main, worktree)
+	dir := ClaudeDir(name)
+	mkdir := func() {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := func() bool { _, err := os.Stat(filepath.Dir(dir)); return os.IsNotExist(err) }
 	for _, tc := range []struct {
 		status       string // "" for none
 		stop, remove []string
@@ -226,14 +241,26 @@ func TestStopRemove(t *testing.T) {
 		if tc.status != "" {
 			entries[name] = tc.status
 		}
+		mkdir()
 		calls := fake(t, entries, "")
 		if err := Stop(c, main, worktree); err != nil || !reflect.DeepEqual(*calls, tc.stop) {
 			t.Errorf("Stop %q: %q %v, want %q", tc.status, *calls, err, tc.stop)
+		}
+		if gone() {
+			t.Errorf("Stop %q: the state dir is gone", tc.status)
 		}
 		calls = fake(t, entries, "")
 		if err := Remove(c, main, worktree); err != nil || !reflect.DeepEqual(*calls, tc.remove) {
 			t.Errorf("Remove %q: %q %v, want %q", tc.status, *calls, err, tc.remove)
 		}
+		if !gone() {
+			t.Errorf("Remove %q: the state dir is still there", tc.status)
+		}
+	}
+	mkdir()
+	fake(t, map[string]string{name: "stopped"}, "delete")
+	if err := Remove(c, main, worktree); err == nil || gone() {
+		t.Errorf("delete fails: %v, the state dir gone: %v", err, gone())
 	}
 	calls := fake(t, nil, "")
 	if Stop(nil, main, worktree) != nil || Remove(nil, main, worktree) != nil || len(*calls) != 0 {
@@ -341,5 +368,156 @@ func TestLook(t *testing.T) {
 	}
 	if s.Command(57) != "node" {
 		t.Errorf("Command(57) = %q", s.Command(57))
+	}
+}
+
+// writeRecord writes a session record of claude in the sandbox name, started at start.
+func writeRecord(t *testing.T, name, file string, start time.Time) string {
+	t.Helper()
+	dir := filepath.Join(ClaudeDir(name), "sessions")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, file)
+	b := []byte(`{"pid":12,"sessionId":"s","status":"idle","startedAt":` + strconv.FormatInt(start.UnixMilli(), 10) + `}`)
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestExecOf(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	calls := fake(t, nil, "")
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	type proc struct {
+		command string
+		start   time.Time
+	}
+	procs := map[int]proc{}
+	defer FakeProcess(func(pid int) (string, time.Time, error) {
+		p, ok := procs[pid]
+		if !ok {
+			return "", time.Time{}, errors.New("no such process")
+		}
+		return p.command, p.start, nil
+	})()
+	const prefix = "container exec -i -t -e TERM=x --workdir /a b/c "
+	set := func(pid int, command string, start time.Time) { procs[pid] = proc{command, start} }
+
+	set(1, prefix+"pal-r-s claude --model X", t0)
+	if _, ok := ExecOf(1); ok {
+		t.Error("no state dir: ok")
+	}
+	if err := os.MkdirAll(ClaudeDir("pal-r-s"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := ExecOf(1); !ok || e != (Exec{Container: "pal-r-s", Agent: "claude"}) {
+		t.Errorf("no record: %+v %v", e, ok)
+	}
+
+	writeRecord(t, "pal-r-s", "stale.json", t0.Add(-time.Minute))
+	first := writeRecord(t, "pal-r-s", "first.json", t0.Add(5*time.Second))
+	second := writeRecord(t, "pal-r-s", "second.json", t0.Add(60*time.Second))
+	if e, ok := ExecOf(1); !ok || e != (Exec{Container: "pal-r-s", Agent: "claude", Record: first}) {
+		t.Errorf("the first claude: %+v %v, want %s", e, ok, first)
+	}
+	set(2, prefix+"pal-r-s claude", t0.Add(50*time.Second))
+	if e, ok := ExecOf(2); !ok || e.Record != second {
+		t.Errorf("a claude started later: %+v %v, want %s", e, ok, second)
+	}
+	set(3, prefix+"pal-r-s claude", t0.Add(2*time.Minute))
+	if e, ok := ExecOf(3); !ok || e.Record != "" {
+		t.Errorf("no record started after it: %+v %v", e, ok)
+	}
+
+	set(4, prefix+"pal-r-s sh -c 'npm run dev'", t0)
+	if e, ok := ExecOf(4); !ok || e != (Exec{Container: "pal-r-s"}) {
+		t.Errorf("sh -c: %+v %v", e, ok)
+	}
+	set(5, prefix+"pal-r-s codex", t0)
+	if e, ok := ExecOf(5); !ok || e != (Exec{Container: "pal-r-s", Agent: "codex"}) {
+		t.Errorf("codex: %+v %v", e, ok)
+	}
+	set(6, "zsh", t0)
+	if _, ok := ExecOf(6); ok {
+		t.Error("zsh: ok")
+	}
+	set(7, prefix+"pal-r-other claude", t0)
+	if _, ok := ExecOf(7); ok {
+		t.Error("a container with no state dir: ok")
+	}
+	if _, ok := ExecOf(99); ok {
+		t.Error("no process: ok")
+	}
+	if _, ok := ExecOf(0); ok {
+		t.Error("pid 0: ok")
+	}
+	if len(*calls) != 0 {
+		t.Errorf("container calls: %q", *calls)
+	}
+}
+
+func TestContainerHelpers(t *testing.T) {
+	var fail error
+	calls, restore := Fake(func(cmd []string, _ string) (string, error) {
+		if fail != nil {
+			return "", fail
+		}
+		if cmd[len(cmd)-2] == "-c" {
+			return `"2.1.5 (Claude Code)"`, nil
+		}
+		return "", nil
+	})
+	defer restore()
+	if v, err := ClaudeVersion("pal-r-s"); v != "2.1.5" || err != nil {
+		t.Errorf("ClaudeVersion: %q %v", v, err)
+	}
+	if err := Signal("pal-r-s", 12, "TERM"); err != nil || !Alive("pal-r-s", 12) {
+		t.Errorf("Signal: %v", err)
+	}
+	want := []string{
+		`container exec pal-r-s sh -c printf "\"%s\"" "$(claude --version)"`,
+		"container exec pal-r-s kill -TERM 12",
+		"container exec pal-r-s kill -0 12",
+	}
+	if !reflect.DeepEqual(*calls, want) {
+		t.Errorf("calls:\n got %q\nwant %q", *calls, want)
+	}
+	fail = errors.New("container is not running")
+	if _, err := ClaudeVersion("pal-r-s"); err == nil || Alive("pal-r-s", 12) {
+		t.Errorf("failing: %v", err)
+	}
+}
+
+// psProcess reads this test's own process: its command line, and a start time that is not in the future.
+func TestPsProcess(t *testing.T) {
+	command, start, err := psProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(command, filepath.Base(os.Args[0])) {
+		t.Errorf("command %q, want it to name %s", command, os.Args[0])
+	}
+	if since := time.Since(start); since < -time.Second || since > time.Hour {
+		t.Errorf("start %v, %v ago", start, since)
+	}
+}
+
+// A sessions dir the container made a link (to the host's records, say) has no records.
+func TestSessionsLinked(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(filepath.Join(elsewhere, "1.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ClaudeDir("pal-r-s"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(ClaudeDir("pal-r-s"), "sessions")); err != nil {
+		t.Fatal(err)
+	}
+	if got := Sessions("pal-r-s"); len(got) != 0 {
+		t.Errorf("linked sessions: %q", got)
 	}
 }

@@ -18,7 +18,7 @@ import (
 func init() {
 	for _, p := range []Primitive{
 		{Name: "skill.install", Run: skillInstall, Preview: skillInstallPreview,
-			Description: "install pal's agent skill to ~/.claude/skills/pal (an existing one is updated; a symlink there is left alone)"},
+			Description: "install pal's agent skill to ~/.claude/skills/pal, or $CLAUDE_CONFIG_DIR/skills/pal (an existing one is updated; a symlink there is left alone)"},
 		{Name: "skill.show", Shows: true, Reads: true, Run: skillShow,
 			Description: "print pal's agent skill: SKILL.md, then the files it points to"},
 	} {
@@ -26,13 +26,12 @@ func init() {
 	}
 }
 
-// skillDir is where Claude Code finds the skill: ~/.claude/skills/pal.
+// skillDir is where Claude Code finds the skill: ~/.claude/skills/pal (or $CLAUDE_CONFIG_DIR/skills/pal).
 func skillDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
+	if _, err := os.UserHomeDir(); err != nil && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
 		return "", err
 	}
-	return filepath.Join(home, ".claude", "skills", "pal"), nil
+	return filepath.Join(core.ClaudeDir(), "skills", "pal"), nil
 }
 
 // skillFiles are the skill's file names, SKILL.md first, then the others by name.

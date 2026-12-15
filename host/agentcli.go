@@ -12,7 +12,7 @@ import (
 
 // KnownAgents are the agent CLIs pal can start in a tab, the first one installed being the default. Each takes its
 // first message as an argument (claude "task", codex "task", pi "task").
-var KnownAgents = []string{"claude", "codex", "pi"}
+var KnownAgents = kit.Agents
 
 // agentOptions is how each of KnownAgents spells pal's agent options: --model and --allow-dir. "" means it has none.
 var agentOptions = map[string]struct{ model, allowDir string }{

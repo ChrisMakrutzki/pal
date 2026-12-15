@@ -125,3 +125,17 @@ func TestInstallSkillRemovesWhatItNoLongerHas(t *testing.T) {
 		t.Error("a file outside the folder went")
 	}
 }
+
+// The skill goes where Claude Code reads skills: ~/.claude, or $CLAUDE_CONFIG_DIR when set.
+func TestSkillDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if got, err := skillDir(); err != nil || got != filepath.Join(home, ".claude", "skills", "pal") {
+		t.Errorf("default: %s %v", got, err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "/cfg")
+	if got, err := skillDir(); err != nil || got != "/cfg/skills/pal" {
+		t.Errorf("$CLAUDE_CONFIG_DIR: %s %v", got, err)
+	}
+}

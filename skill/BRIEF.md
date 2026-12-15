@@ -45,6 +45,6 @@ pal -C MAIN space new <target> --agent claude --model <alias> --task "$(cat <bri
 
 ## 5. Check and report
 
-The agent's own record says whether it took the brief: `jq -r 'select(.cwd=="<path>") | .status' ~/.claude/sessions/*.json` shows `busy` while it reads, then `idle` with its summary. Still `idle` right after the start, or no record: the brief may not have been submitted; look at the space's terminal. Changes in `git -C <path> status --short` mean the agent ignored the wait instruction; say so.
+The agent's own record says whether it took the brief: `jq -r 'select(.cwd=="<path>") | .status' ~/.claude/sessions/*.json` shows `busy` while it reads, then `idle` with its summary (for a sandboxed space the records are in `~/.local/state/pal/sandboxes/<container>/claude/sessions/`; `pal agent list --dir <path>` shows the status in either case). Still `idle` right after the start, or no record: the brief may not have been submitted; look at the space's terminal. Changes in `git -C <path> status --short` mean the agent ignored the wait instruction; say so.
 
 Report briefly: space, worktree path, branch, the model with a few words on why, one line on what the brief asks, and that the agent waits in its space for the user's go-ahead. Pass on any `warning` (Rex: Remote Control off in Rex → Settings → Rex Server). Then stop: the agent does the task.
