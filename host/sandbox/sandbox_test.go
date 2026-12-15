@@ -272,14 +272,14 @@ func TestEnsure(t *testing.T) {
 	name := Name(main, worktree)
 	c := &core.SandboxConfig{Runtime: "apple", Image: "ubuntu:24.04", CPUs: 4, Memory: "8G",
 		Env: []string{"PAL_TEST_SET", "PAL_TEST_UNSET"}}
-	// ensure runs Ensure(c), checking the env file while container run runs, which fails with fail when it is set;
-	// path is the file's
+	// ensure runs Ensure(c) with an unrelated container running, checking the env file while container run runs,
+	// which fails with fail when it is set; path is the file's
 	var path string
 	ensure := func(fail string) (*[]string, error) {
 		path = ""
 		calls, restore := Fake(func(cmd []string, _ string) (string, error) {
 			if cmd[1] != "run" {
-				return "[]", nil
+				return `[{"status":"running","configuration":{"id":"other"}}]`, nil
 			}
 			for i, a := range cmd {
 				if strings.Contains(a, secret) {
