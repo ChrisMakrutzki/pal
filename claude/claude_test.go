@@ -36,7 +36,7 @@ const vmPID = 1 << 30
 
 // sandboxed sets up a git repo whose config has [sandbox], a linked worktree, and terminal 77 running claude in its
 // container through container exec, with a record (version 1.0.0, idle) and a transcript in the sandbox's Claude
-// config dir. It returns the worktree, its main checkout and the container.
+// config dir, and the sandbox's record of the worktree. It returns the worktree, its main checkout and the container.
 func sandboxed(t *testing.T) (worktree, main, name string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -68,6 +68,10 @@ func sandboxed(t *testing.T) (worktree, main, name string) {
 	}
 	write(filepath.Join(main, core.ConfigDir, "config.toml"), "[sandbox]\nruntime = \"apple\"\nimage = \"img\"\n")
 	name = core.SandboxName(main, worktree)
+	rec := core.GitRecord{Main: main, Worktree: worktree, GitDir: filepath.Join(main, ".git", "worktrees", "r.s")}
+	if err := core.WriteGitRecord(name, rec); err != nil { // as its space's open does
+		t.Fatal(err)
+	}
 	start := time.Now().Add(-time.Minute)
 	write(filepath.Join(sandbox.ClaudeDir(name), "sessions", "x.json"), fmt.Sprintf(
 		`{"pid":%d,"sessionId":"sid","status":"idle","version":"1.0.0","cwd":%q,"startedAt":%d}`,
@@ -283,5 +287,53 @@ func TestRestartLineHostQuoted(t *testing.T) {
 	}
 	if line, err := restartLine(Instance{PID: 1, SessionID: "none"}); err != nil || line != "claude" {
 		t.Errorf("no transcript: %q %v", line, err)
+	}
+}
+
+// restartLine takes the worktree and main checkout from the sandbox's record, not from git in the cwd, whose .git
+// file the container can rewrite.
+func TestRestartSandboxedUsesRecord(t *testing.T) {
+	worktree, main, name := sandboxed(t)
+	sub := filepath.Join(worktree, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: /nowhere\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir()) // no git
+	words, err := core.SandboxExec(main, worktree, []string{"claude"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := core.ShellJoin(words)
+	for _, cwd := range []string{worktree, sub} {
+		got, err := restartLine(Instance{PID: vmPID, Container: name, Cwd: cwd, SessionID: "none"})
+		if err != nil || got != want {
+			t.Errorf("cwd %s: %q %v, want %q", cwd, got, err, want)
+		}
+	}
+
+	if _, err := restartLine(Instance{PID: vmPID, Container: name, Cwd: filepath.Dir(worktree)}); err == nil ||
+		!strings.Contains(err.Error(), "no worktree of that sandbox") {
+		t.Errorf("cwd outside the worktree: %v", err)
+	}
+	if err := os.Remove(core.GitRecordPath(name)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restartLine(Instance{PID: vmPID, Container: name, Cwd: worktree}); err == nil ||
+		!strings.Contains(err.Error(), "reopen the space") {
+		t.Errorf("no record: %v", err)
+	}
+}
+
+// A space on a main checkout has no record: its claude is not restarted, and no git runs in the cwd its container
+// reported.
+func TestRestartSandboxedMainCheckout(t *testing.T) {
+	_, main, _ := sandboxed(t)
+	t.Setenv("PATH", t.TempDir()) // no git
+	_, err := restartLine(Instance{PID: vmPID, Container: core.SandboxName(main, main), Cwd: main})
+	if err == nil || !strings.Contains(err.Error(), "main checkout") {
+		t.Errorf("main checkout: %v, want refused", err)
 	}
 }

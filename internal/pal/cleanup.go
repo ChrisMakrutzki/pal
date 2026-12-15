@@ -276,15 +276,14 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 			c.progress("removing " + core.ShortPath(w.Path))
 			var err, after error // after: a failure once the worktree is gone (its container, its space)
 			if samePath(w.Path, c.Worktree) {
-				sb, cfgErr := sandbox.Load(w.Main, w.Path) // before the worktree, and its .pal link, go
 				if own, err = c.Host.Find(w.Path); err == nil {
-					err = core.Remove(w, false, core.BranchIfMerged)
+					var removed bool
+					if removed, after = space.DeleteWorktree(w, false, core.BranchIfMerged); !removed {
+						err, after = after, nil
+					}
 				}
 				if err == nil {
 					c.CD = c.Main // the shell's directory is gone
-					if after = cfgErr; after == nil {
-						after = sandbox.Remove(sb, w.Main, w.Path)
-					}
 				} else {
 					own = ""
 				}

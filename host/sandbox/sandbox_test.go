@@ -759,3 +759,94 @@ func TestSessionsLinked(t *testing.T) {
 		t.Errorf("linked sessions: %q", got)
 	}
 }
+
+// Ensure records a linked worktree's git dir on the host, outside every mount, and refuses a worktree whose .git file
+// names another one since, or a main checkout with extensions.worktreeConfig, before any container starts.
+func TestEnsureRecordsGitDir(t *testing.T) {
+	_, main, worktree := repo(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c := &core.SandboxConfig{Runtime: "apple", Image: "img"}
+	name := Name(main, worktree)
+	gitDir := filepath.Join(main, ".git", "worktrees", "main.feat")
+	fake(t, nil, "")
+	if err := Ensure(c, main, worktree, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := core.GitRecordPath(name)
+	fi, err := os.Stat(path)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("record: %v %v, want a 0600 file", fi, err)
+	}
+	r, err := core.ReadGitRecord(name)
+	if err != nil || r == nil || r.Main != main || r.Worktree != worktree || r.GitDir != gitDir {
+		t.Errorf("record %+v %v, want %s %s %s", r, err, main, worktree, gitDir)
+	}
+	mounts, err := Mounts(c, main, worktree, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range append(mounts, Mount{Path: ClaudeDir(name)}) {
+		if core.Within(path, m.Path) {
+			t.Errorf("record %s is inside mount %s", path, m.Path)
+		}
+	}
+
+	// the container is running: the record is written all the same
+	os.Remove(path)
+	fake(t, map[string]string{name: "running"}, "")
+	if err := Ensure(c, main, worktree, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("running: no record: %v", err)
+	}
+
+	// the .git file now names another worktree's git dir
+	other := filepath.Join(filepath.Dir(main), "main.other")
+	git(t, main, "worktree", "add", "-q", "-b", "other", other)
+	if err := os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+filepath.Join(main, ".git", "worktrees", "main.other")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []string{"", "stopped"} {
+		entries := map[string]string{}
+		if st != "" {
+			entries[name] = st
+		}
+		calls := fake(t, entries, "")
+		err := Ensure(c, main, worktree, nil)
+		if err == nil || !strings.Contains(err.Error(), worktree) || !strings.Contains(err.Error(), "no longer names the git dir recorded") {
+			t.Errorf("%q: %v, want refused", st, err)
+		}
+		if len(*calls) != 0 {
+			t.Errorf("%q: calls %q, want none", st, *calls)
+		}
+	}
+	if r, _ := core.ReadGitRecord(name); r == nil || r.GitDir != gitDir {
+		t.Errorf("record changed: %+v", r)
+	}
+
+	fake(t, nil, "")
+	if err := Remove(c, main, worktree); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("Remove left the record: %v", err)
+	}
+}
+
+func TestEnsureRefusesWorktreeConfig(t *testing.T) {
+	_, main, worktree := repo(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	git(t, main, "config", "extensions.worktreeConfig", "true")
+	calls := fake(t, nil, "")
+	err := Ensure(&core.SandboxConfig{Runtime: "apple", Image: "img"}, main, worktree, nil)
+	if err == nil || !strings.Contains(err.Error(), "extensions.worktreeConfig") {
+		t.Errorf("Ensure: %v, want an error naming extensions.worktreeConfig", err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("calls %q, want none", *calls)
+	}
+	if _, err := os.Stat(core.GitRecordPath(Name(main, worktree))); !os.IsNotExist(err) {
+		t.Errorf("record written: %v", err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -292,16 +293,18 @@ func (h failCloseHost) Close(id string) error {
 }
 
 // space cleanup keeps a worktree it removed as removed when its space (or sandbox) is left behind, and says so on
-// its row; a refused removal stays kept.
+// its row; a refused removal stays kept. Its own worktree, when sandboxed (with a record), goes as space removes
+// one: its container is stopped before wt removes it.
 func TestCleanupCloseFails(t *testing.T) {
 	for _, tc := range []struct {
-		name                string
-		own, refuse, sbFail bool
+		name                          string
+		own, refuse, sbFail, recorded bool
 	}{
 		{name: "another worktree"},
 		{name: "own worktree", own: true},
 		{name: "sandbox and space", sbFail: true},
 		{name: "refused", refuse: true},
+		{name: "own sandboxed worktree", own: true, recorded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -320,9 +323,10 @@ func TestCleanupCloseFails(t *testing.T) {
 
 			bin := filepath.Join(root, "bin")
 			os.Mkdir(bin, 0o755)
+			order := filepath.Join(root, "order.log") // wt's calls and, for recorded, the container's, in order
 			wt := `#!/bin/sh
+echo "wt $3" >> '` + order + `'
 case " $* " in
-*" list "*) echo '[{"branch":"main","worktree":{"path":"` + main + `"}},{"branch":"feat","worktree":{"path":"` + feat + `"}}]' ;;
 *" remove "*)
   if [ -n "$WT_REFUSE" ]; then echo "worktree is dirty" >&2; exit 1; fi
   for a; do last=$a; done
@@ -351,6 +355,26 @@ esac
 						return `[{"status":"running","configuration":{"id":"` + name + `"}}]`, nil
 					case "delete":
 						return "", errors.New("container delete " + name + ": stuck")
+					}
+					return "", nil
+				})
+				defer restore()
+			}
+			if tc.recorded { // as its space's open writes it; no config needed
+				name := sandbox.Name(main, feat)
+				g := filepath.Join(main, ".git", "worktrees", "feat")
+				if err := core.WriteGitRecord(name, core.GitRecord{Main: main, Worktree: feat, GitDir: g}); err != nil {
+					t.Fatal(err)
+				}
+				_, restore := sandbox.Fake(func(cmd []string, _ string) (string, error) {
+					f, err := os.OpenFile(order, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+					if err != nil {
+						t.Fatal(err)
+					}
+					f.WriteString(strings.Join(cmd[:2], " ") + "\n")
+					f.Close()
+					if cmd[1] == "list" {
+						return `[{"status":"running","configuration":{"id":"` + name + `"}}]`, nil
 					}
 					return "", nil
 				})
@@ -393,6 +417,14 @@ esac
 			}
 			if tc.sbFail && !strings.Contains(it.Reason, ": stuck; space not closed: boom") {
 				t.Errorf("reason %q, want the container's and the space's failure", it.Reason)
+			}
+			if tc.recorded {
+				b, _ := os.ReadFile(order)
+				calls := strings.Split(strings.TrimSpace(string(b)), "\n")
+				stop, rm, del := slices.Index(calls, "container stop"), slices.Index(calls, "wt remove"), slices.Index(calls, "container delete")
+				if stop < 0 || rm < stop || del < rm {
+					t.Errorf("calls %q, want container stop, wt remove, container delete in that order", calls)
+				}
 			}
 		})
 	}

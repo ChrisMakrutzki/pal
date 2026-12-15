@@ -201,14 +201,9 @@ func RemoveWorktree(h host.Host, w core.Worktree, force bool, mode core.BranchMo
 	if err != nil {
 		return r, err
 	}
-	sb, cfgErr := sandbox.Load(w.Main, w.Path) // now: the worktree, and its .pal link, are about to go
-	if err := core.Remove(w, force, mode); err != nil {
+	r.Removed, err = DeleteWorktree(w, force, mode)
+	if !r.Removed {
 		return r, err
-	}
-	r.Removed = true
-	err = cfgErr
-	if err == nil {
-		err = sandbox.Remove(sb, w.Main, w.Path)
 	}
 	if id != "" {
 		r.SpaceID = id
@@ -220,6 +215,47 @@ func RemoveWorktree(h host.Host, w core.Worktree, force bool, mode core.BranchMo
 		return r, err
 	}
 	return r, err
+}
+
+// DeleteWorktree removes the worktree w (see core.Remove), then its sandbox container; removed says whether the
+// worktree went, and err after that is what went wrong with the container. A sandboxed worktree (one with a record,
+// see core.GitRecord) goes only after its container is stopped (by name: its config may be gone) and its git files,
+// which the container could write, are checked against the record, since wt follows them; without force a dirty one
+// is refused first, before anything stops. Its container is then deleted by name.
+func DeleteWorktree(w core.Worktree, force bool, mode core.BranchMode) (removed bool, err error) {
+	rec, err := core.RecordFor(w.Path)
+	if err != nil {
+		return false, err
+	}
+	if rec == nil {
+		sb, cfgErr := sandbox.Load(w.Main, w.Path) // now: the worktree, and its .pal link, are about to go
+		if err := core.Remove(w, force, mode); err != nil {
+			return false, err
+		}
+		if cfgErr != nil {
+			return true, cfgErr
+		}
+		return true, sandbox.Remove(sb, w.Main, w.Path)
+	}
+	if !force {
+		out, err := core.Run(w.Path, "git", "status", "--porcelain")
+		if err != nil {
+			return false, err
+		}
+		if out != "" {
+			return false, fmt.Errorf("worktree is dirty: %s has uncommitted or untracked files", core.ShortPath(w.Path))
+		}
+	}
+	if err := sandbox.StopName(rec.Name); err != nil {
+		return false, err
+	}
+	if err := core.CheckGitFiles(*rec); err != nil {
+		return false, fmt.Errorf("%w (container %s stopped, worktree kept)", err, rec.Name)
+	}
+	if err := core.Remove(w, force, mode); err != nil {
+		return false, fmt.Errorf("%w (container %s stopped, space left open)", err, rec.Name)
+	}
+	return true, sandbox.RemoveName(rec.Name)
 }
 
 // withMain prefixes a tab command with $PAL_MAIN, as run configurations get it.

@@ -344,13 +344,20 @@ labels:
 }
 
 // Prepare readies a fresh linked worktree: copies the ignored files worktrunk is told to copy, and links the repo's
-// .pal so its config is shared instead of a copy that goes stale.
+// .pal so its config is shared instead of a copy that goes stale. A sandboxed worktree (one with a record) is not
+// fresh, as its first open made the record, and wt must not run in it: it gets no copy.
 func Prepare(w Worktree) error {
 	if w.Path == w.Main {
 		return nil
 	}
-	if _, err := Run(w.Path, "wt", "-C", w.Path, "step", "copy-ignored", "--require-include"); err != nil {
+	r, err := RecordFor(w.Path)
+	if err != nil {
 		return err
+	}
+	if r == nil {
+		if _, err := Run(w.Path, "wt", "-C", w.Path, "step", "copy-ignored", "--require-include"); err != nil {
+			return err
+		}
 	}
 	shared := filepath.Join(w.Main, ConfigDir)
 	if _, err := os.Stat(shared); err == nil {
