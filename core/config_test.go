@@ -166,6 +166,107 @@ func TestConfigFileWorktree(t *testing.T) {
 	}
 }
 
+// In a bare or --separate-git-dir repository Locate makes a linked worktree its own main checkout; its config still
+// counts only when git does not track it, and with no separate main checkout to fall back to, a tracked one gives none.
+func TestConfigFileLinkedOwnMain(t *testing.T) {
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(f, s string) {
+		t.Helper()
+		os.MkdirAll(filepath.Dir(f), 0o755)
+		if err := os.WriteFile(f, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tempRoot := func() string {
+		t.Helper()
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	// bare is a bare repository repo.git with a linked worktree on branch feat.
+	bare := func() (wt string) {
+		t.Helper()
+		root := tempRoot()
+		src := filepath.Join(root, "src")
+		git(root, "init", "-q", src)
+		git(src, "commit", "-q", "--allow-empty", "-m", "base")
+		git(root, "clone", "-q", "--bare", src, "repo.git")
+		wt = filepath.Join(root, "repo.feat")
+		git(filepath.Join(root, "repo.git"), "worktree", "add", "-q", "-b", "feat", wt)
+		return wt
+	}
+	// separate is a repository whose git dir is repo.gitdir, its main worktree repo, and a linked worktree on feat.
+	separate := func() (main, wt string) {
+		t.Helper()
+		root := tempRoot()
+		main, wt = filepath.Join(root, "repo"), filepath.Join(root, "repo.feat")
+		git(root, "init", "-q", "--separate-git-dir", filepath.Join(root, "repo.gitdir"), main)
+		git(main, "commit", "-q", "--allow-empty", "-m", "base")
+		git(main, "worktree", "add", "-q", "-b", "feat", wt)
+		return main, wt
+	}
+	// check asserts the layout (wt is its own main checkout) and the config both ConfigFile and ConfigPath pick.
+	check := func(name, wt, want string) {
+		t.Helper()
+		worktree, main, ok := Locate(wt)
+		if !ok || worktree != wt || main != wt {
+			t.Fatalf("%s: Locate(%q) = %q %q %v, want the worktree its own main checkout", name, wt, worktree, main, ok)
+		}
+		if got := ConfigFile(worktree, main); got != want {
+			t.Errorf("%s: ConfigFile = %q, want %q", name, got, want)
+		}
+		if got := ConfigPath(wt); got != want {
+			t.Errorf("%s: ConfigPath = %q, want %q", name, got, want)
+		}
+	}
+
+	wt := bare()
+	ownCfg := filepath.Join(wt, ConfigDir, "config.toml")
+	check("bare, none", wt, "")
+	write(ownCfg, "issues_repo = \"o/r\"\n")
+	check("bare, untracked own", wt, ownCfg)
+	git(wt, "add", ConfigDir)
+	check("bare, staged own", wt, "")
+	git(wt, "commit", "-q", "-m", "config")
+	check("bare, committed own", wt, "")
+
+	// .pal a committed symlink to a committed directory.
+	wt = bare()
+	write(filepath.Join(wt, "cfg", "config.toml"), "issues_repo = \"o/r\"\n")
+	if err := os.Symlink("cfg", filepath.Join(wt, ConfigDir)); err != nil {
+		t.Fatal(err)
+	}
+	git(wt, "add", "cfg", ConfigDir)
+	git(wt, "commit", "-q", "-m", "config")
+	check("bare, committed .pal symlink", wt, "")
+
+	main, wt := separate()
+	ownCfg = filepath.Join(wt, ConfigDir, "config.toml")
+	mainCfg := filepath.Join(main, ConfigDir, "config.toml")
+	check("separate, none", wt, "")
+	write(ownCfg, "issues_repo = \"o/r\"\n")
+	check("separate, untracked own", wt, ownCfg)
+	write(mainCfg, "issues_repo = \"a/b\"\n")
+	git(wt, "add", ConfigDir)
+	check("separate, staged own", wt, "")
+	git(wt, "commit", "-q", "-m", "config")
+	check("separate, committed own", wt, "")
+
+	// The main worktree's own config counts even when tracked.
+	git(main, "add", ConfigDir)
+	git(main, "commit", "-q", "-m", "config")
+	check("separate, main worktree, tracked", main, mainCfg)
+}
+
 // A table pal no longer reads changes nothing: the config still reads, and IgnoredTables warns about it.
 func TestConfigIgnoredTables(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "config.toml")

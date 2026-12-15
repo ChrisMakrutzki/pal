@@ -174,13 +174,17 @@ func ConfigPath(dir string) string {
 
 // ConfigFile is ConfigPath for a worktree and its main checkout that are already known: the worktree's own when git
 // does not track it, else the main checkout's. A branch's committed config is never used, so opening an untrusted
-// branch doesn't run its commands. A worktree of a bare or --separate-git-dir repository is its own main checkout
-// (Locate), so its config is used whether tracked or not.
+// branch doesn't run its commands. A linked worktree is recognised by its git dir as well, so a tracked config is
+// ignored in every layout; in a bare or --separate-git-dir repository, where Locate makes a linked worktree its own
+// main checkout, there is no separate main checkout to fall back to, so it has no config.
 func ConfigFile(worktree, main string) string {
-	if worktree != main {
+	if worktree != main || isLinked(worktree) {
 		f := filepath.Join(worktree, ConfigDir, "config.toml")
 		if _, err := os.Stat(f); err == nil && !tracksConfig(worktree) {
 			return f
+		}
+		if worktree == main {
+			return ""
 		}
 	}
 	f := filepath.Join(main, ConfigDir, "config.toml")
@@ -188,6 +192,17 @@ func ConfigFile(worktree, main string) string {
 		return f
 	}
 	return ""
+}
+
+// isLinked reports whether git in worktree calls it a linked worktree: its git dir is not the common dir. False when
+// git fails.
+func isLinked(worktree string) bool {
+	out, err := Run(worktree, "git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	lines := strings.Split(out, "\n")
+	if err != nil || len(lines) != 2 {
+		return false
+	}
+	return filepath.Clean(lines[0]) != filepath.Clean(lines[1])
 }
 
 // tracksConfig reports whether git in worktree tracks .pal or .pal/config.toml (committed or staged), in any case, as
