@@ -327,13 +327,47 @@ func TestRestartSandboxedUsesRecord(t *testing.T) {
 	}
 }
 
-// A space on a main checkout has no record: its claude is not restarted, and no git runs in the cwd its container
-// reported.
+// A space on a main checkout is restarted from its checkout record, in the recorded main, and no git runs in the
+// cwd its container reported.
 func TestRestartSandboxedMainCheckout(t *testing.T) {
 	_, main, _ := sandboxed(t)
+	name := core.SandboxName(main, main)
+	if err := core.WriteCheckoutRecord(name, main); err != nil { // as its space's open does
+		t.Fatal(err)
+	}
+	sub := filepath.Join(main, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", t.TempDir()) // no git
-	_, err := restartLine(Instance{PID: vmPID, Container: core.SandboxName(main, main), Cwd: main})
-	if err == nil || !strings.Contains(err.Error(), "main checkout") {
-		t.Errorf("main checkout: %v, want refused", err)
+	words, err := core.SandboxExec(main, main, []string{"claude"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := core.ShellJoin(words)
+	for _, cwd := range []string{main, sub} {
+		got, err := restartLine(Instance{PID: vmPID, Container: name, Cwd: cwd, SessionID: "none"})
+		if err != nil || got != want {
+			t.Errorf("cwd %s: %q %v, want %q", cwd, got, err, want)
+		}
+	}
+
+	if _, err := restartLine(Instance{PID: vmPID, Container: name, Cwd: filepath.Dir(main)}); err == nil ||
+		!strings.Contains(err.Error(), "no worktree of that sandbox") {
+		t.Errorf("cwd outside the main checkout: %v", err)
+	}
+	if err := os.WriteFile(core.CheckoutRecordPath(name), []byte(`{"main":""}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restartLine(Instance{PID: vmPID, Container: name, Cwd: main}); err == nil ||
+		!strings.Contains(err.Error(), core.CheckoutRecordPath(name)) {
+		t.Errorf("bad record: %v", err)
+	}
+	if err := os.Remove(core.CheckoutRecordPath(name)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restartLine(Instance{PID: vmPID, Container: name, Cwd: main}); err == nil ||
+		!strings.Contains(err.Error(), "reopen the space") {
+		t.Errorf("no record: %v", err)
 	}
 }
