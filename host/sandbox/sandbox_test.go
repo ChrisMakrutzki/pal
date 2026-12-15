@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -452,6 +453,161 @@ func TestEnsure(t *testing.T) {
 
 	if err := Ensure(nil, main, worktree, nil); err != nil {
 		t.Errorf("no sandbox: %v", err)
+	}
+}
+
+func TestEnsureSeedsClaudeConfig(t *testing.T) {
+	_, main, worktree := repo(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sentinel := `{"oauthAccount":{"emailAddress":"x@example.com"},"userID":"sentinel","projects":{"/other":{"hasTrustDialogAccepted":true}}}`
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(sentinel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", hostDir)
+	if err := os.WriteFile(filepath.Join(hostDir, ".claude.json"), []byte(sentinel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &core.SandboxConfig{Runtime: "apple", Image: "img"}
+	for _, wt := range []string{worktree, main} {
+		path := filepath.Join(ClaudeDir(Name(main, wt)), ".claude.json")
+		var seen bool // the file is there when container run runs
+		_, restore := Fake(func(cmd []string, _ string) (string, error) {
+			if cmd[1] == "run" {
+				_, err := os.Lstat(path)
+				seen = err == nil
+				return "", nil
+			}
+			return "[]", nil
+		})
+		err := Ensure(c, main, wt, nil)
+		restore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !seen {
+			t.Errorf("%s: no .claude.json when container run runs", wt)
+		}
+		if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: .claude.json %v %v, want a 0600 file", wt, fi, err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"hasCompletedOnboarding": true,
+			"projects": map[string]any{filepath.Clean(wt): map[string]any{"hasTrustDialogAccepted": true}}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: .claude.json %s, want %v", wt, b, want)
+		}
+	}
+}
+
+func TestEnsureSeedLeavesExisting(t *testing.T) {
+	_, main, worktree := repo(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	c := &core.SandboxConfig{Runtime: "apple", Image: "img"}
+	name := Name(main, worktree)
+	dir := ClaudeDir(name)
+	path := filepath.Join(dir, ".claude.json")
+	ran := func(calls *[]string) bool {
+		return len(*calls) == 2 && strings.HasPrefix((*calls)[1], "container run ")
+	}
+
+	// a file Claude wrote before the container was removed
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const old = `{"userID":"kept"}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := fake(t, nil, "")
+	if err := Ensure(c, main, worktree, nil); err != nil || !ran(calls) {
+		t.Errorf("existing file: %q %v, want container run", *calls, err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != old {
+		t.Errorf("existing file: %q %v, want it unchanged", b, err)
+	}
+
+	// a link to a file outside the dir, and a dangling one: neither followed
+	outside := t.TempDir()
+	target, dangling := filepath.Join(outside, "target"), filepath.Join(outside, "dangling")
+	if err := os.WriteFile(target, []byte("known"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []string{target, dangling} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(to, path); err != nil {
+			t.Fatal(err)
+		}
+		calls = fake(t, nil, "")
+		if err := Ensure(c, main, worktree, nil); err != nil || !ran(calls) {
+			t.Errorf("link to %s: %q %v, want container run", to, *calls, err)
+		}
+		if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("link to %s: %v %v, want still a link", to, fi, err)
+		}
+	}
+	if b, err := os.ReadFile(target); err != nil || string(b) != "known" {
+		t.Errorf("link target: %q %v, want it unchanged", b, err)
+	}
+	if _, err := os.Lstat(dangling); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("dangling target: %v, want it not made", err)
+	}
+}
+
+func TestEnsureSeedsOnlyNew(t *testing.T) {
+	_, main, worktree := repo(t)
+	c := &core.SandboxConfig{Runtime: "apple", Image: "img"}
+	name := Name(main, worktree)
+	for _, st := range []string{"stopped", "running"} {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		dir := ClaudeDir(name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		fake(t, map[string]string{name: st}, "")
+		if err := Ensure(c, main, worktree, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, ".claude.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: .claude.json %v, want none", st, err)
+		}
+	}
+}
+
+func TestEnsureSeedFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes an unwritable dir")
+	}
+	_, main, worktree := repo(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := ClaudeDir(Name(main, worktree))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	calls := fake(t, nil, "")
+	if err := Ensure(&core.SandboxConfig{Runtime: "apple", Image: "img"}, main, worktree, nil); err == nil {
+		t.Error("unwritable claude dir: no error")
+	}
+	for _, call := range *calls {
+		if strings.HasPrefix(call, "container run ") {
+			t.Errorf("unwritable claude dir: %q, want no container run", *calls)
+		}
 	}
 }
 
