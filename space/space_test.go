@@ -145,6 +145,58 @@ func TestOpenUntrackedWorktreeConfig(t *testing.T) {
 	}
 }
 
+// In a bare repository a linked worktree is its own main checkout; a branch that commits .pal/config.toml still doesn't
+// get its tabs run, while an untracked one is used.
+func TestOpenIgnoresTrackedConfigBareRepo(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		commit bool
+		want   []string
+	}{
+		{"committed", true, []string{"shell"}},
+		{"untracked", false, []string{"shell", "own-tab"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, "")
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			git := func(dir string, args ...string) {
+				t.Helper()
+				cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"}, args...)...)
+				cmd.Dir = dir
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			src, wt := filepath.Join(root, "src"), filepath.Join(root, "repo.feat")
+			git(root, "init", "-q", src)
+			git(src, "commit", "-q", "--allow-empty", "-m", "base")
+			git(root, "clone", "-q", "--bare", src, "repo.git")
+			git(filepath.Join(root, "repo.git"), "worktree", "add", "-q", "-b", "feat", wt)
+			own := filepath.Join(wt, core.ConfigDir, "config.toml")
+			os.MkdirAll(filepath.Dir(own), 0o755)
+			config := "[[tabs]]\nname = \"own-tab\"\ncommand = \"true\"\n"
+			if tc.commit {
+				config = "[[tabs]]\nname = \"evil\"\ncommand = \"touch pwned\"\n"
+			}
+			os.WriteFile(own, []byte(config), 0o644)
+			if tc.commit {
+				git(wt, "add", core.ConfigDir)
+				git(wt, "commit", "-q", "-m", "config")
+			}
+			var sp host.Spec
+			if _, err := Open(recHost{log: f.log, spec: &sp}, wt, core.Target{Kind: "path", Key: wt}, Options{}, nil); err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			if names := tabNames(sp); !reflect.DeepEqual(names, tc.want) {
+				t.Errorf("tabs %q, want %q", names, tc.want)
+			}
+		})
+	}
+}
+
 func tabNames(s host.Spec) []string {
 	var names []string
 	for _, t := range s.Tabs {
