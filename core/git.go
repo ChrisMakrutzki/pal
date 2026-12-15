@@ -241,12 +241,14 @@ func mainConfig(main string) (string, Config, error) {
 	return f, c, nil
 }
 
-// ownConfig is the .pal/config.toml of worktree's own .pal, "" when there is none. One with [sandbox], or one that
-// can't be read, is an error: [sandbox] is read only from the main checkout.
+// ownConfig is the .pal/config.toml of worktree's own .pal, "" when it doesn't exist. One with [sandbox], or one that
+// can't be checked or read, is an error: [sandbox] is read only from the main checkout.
 func ownConfig(worktree string) (string, error) {
 	f := filepath.Join(worktree, ConfigDir, "config.toml")
-	if _, err := os.Stat(f); err != nil {
+	if _, err := os.Stat(f); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return "", nil
+	} else if err != nil {
+		return "", err
 	}
 	c, err := ReadConfig(f)
 	if err == nil && c.Sandbox != nil {

@@ -106,6 +106,14 @@ func TestConfigFileWorktree(t *testing.T) {
 			}
 		}
 	}
+	ownLink := func(target string) setup {
+		return func(_, wt string) {
+			os.Mkdir(filepath.Join(wt, ConfigDir), 0o755)
+			if err := os.Symlink(target, filepath.Join(wt, ConfigDir, "config.toml")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	shared := linkTo(func(main string) string { return filepath.Join(main, ConfigDir) })
 	elsewhere := func(main, wt string) {
 		other := filepath.Join(filepath.Dir(wt), "other")
@@ -128,6 +136,9 @@ func TestConfigFileWorktree(t *testing.T) {
 		{"not sandboxed, own [sandbox]", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownCfg(sandboxed)}, "", "[sandbox] is read only from the main checkout"},
 		{"not sandboxed, own broken", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownCfg("not = = toml\n")}, "", "config.toml"},
 		{"main broken", []setup{mainCfg("not = = toml\n"), ownCfg("issues_repo = \"o/r\"\n")}, "", "config.toml"},
+		{"not sandboxed, own config loop", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownLink("config.toml")}, "", "config.toml"},
+		{"own .pal is a file", []setup{mainCfg("issues_repo = \"a/b\"\n"), func(_, wt string) { write(filepath.Join(wt, ConfigDir), "") }}, "main", ""},
+		{"own config dangling link", []setup{mainCfg("issues_repo = \"a/b\"\n"), ownLink("missing.toml")}, "main", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
