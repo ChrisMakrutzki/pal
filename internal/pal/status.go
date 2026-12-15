@@ -22,7 +22,7 @@ type Status struct {
 	Behind   int        `json:"behind"`           // commits on Base not on the branch
 	PR       *PRStatus  `json:"pr,omitempty"`     // the branch's PR, when it has one
 	Runs     []RunState `json:"runs,omitempty"`   // run configurations running from this worktree
-	Errors   []string   `json:"errors,omitempty"` // parts that couldn't be found out (GitHub, the app)
+	Errors   []string   `json:"errors,omitempty"` // parts that couldn't be found out (GitHub, the app, the run configurations)
 }
 
 // PRStatus is a PR as status shows it.
@@ -126,11 +126,17 @@ func GetStatus(c *Ctx) (Status, error) {
 		defer wg.Done()
 		cfgs, err := c.runs()
 		if err != nil {
+			fail("runs", err)
 			return
 		}
 		var runs []RunState
 		for _, cfg := range cfgs {
-			if run.Running(cfgs, cfg, c.Worktree) {
+			on, err := run.Running(cfgs, cfg, c.Worktree)
+			if err != nil { // the look is per worktree: one error stands for all configurations
+				fail("runs", err)
+				return
+			}
+			if on {
 				runs = append(runs, RunState{cfg, true, run.PortIn(cfg, c.Worktree), ""})
 			}
 		}
