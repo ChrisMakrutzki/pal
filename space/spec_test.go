@@ -2,6 +2,7 @@ package space
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,5 +55,24 @@ func TestSpecSandboxed(t *testing.T) {
 	s, err = spec(f.w, Options{Command: "board --watch"})
 	if want := core.ShellJoin(append(box, "sh", "-c", "board --watch")); err != nil || s.Tabs[0].Name != "board" || s.Tabs[0].Command != want {
 		t.Errorf("command tab = %+v, %v; want %q", s.Tabs[0], err, want)
+	}
+}
+
+// An agent in a sandbox whose env lists a git identity name pal's environment lacks would commit as someone else:
+// spec refuses it. Without an agent, it doesn't.
+func TestSpecSandboxIdentity(t *testing.T) {
+	f := setup(t, withSandbox+"env = [\"GIT_AUTHOR_NAME\", \"GIT_AUTHOR_EMAIL\"]\n", "", "")
+	t.Setenv("GIT_AUTHOR_EMAIL", "a@b")
+	t.Setenv("GIT_AUTHOR_NAME", "")
+	if _, err := spec(f.w, Options{Agent: []string{"claude"}}); err == nil || !strings.Contains(err.Error(), "GIT_AUTHOR_NAME") ||
+		strings.Contains(err.Error(), "GIT_AUTHOR_EMAIL") {
+		t.Errorf("agent: %v, want an error naming GIT_AUTHOR_NAME", err)
+	}
+	if _, err := spec(f.w, Options{}); err != nil {
+		t.Errorf("no agent: %v", err)
+	}
+	t.Setenv("GIT_AUTHOR_NAME", "Jane")
+	if s, err := spec(f.w, Options{Agent: []string{"claude"}}); err != nil || !slices.Contains(s.Agent, "--env-file") {
+		t.Errorf("set: %q %v", s.Agent, err)
 	}
 }

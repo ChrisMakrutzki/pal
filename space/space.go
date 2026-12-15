@@ -172,6 +172,13 @@ func spec(w core.Worktree, o Options) (host.Spec, error) {
 		return s, err
 	}
 	if len(s.Agent) > 0 {
+		sb, err := core.SandboxOf(w.Main, w.Path)
+		if err != nil {
+			return s, err
+		}
+		if err := core.SandboxIdentity(sb); err != nil { // before the container or space is made
+			return s, err
+		}
 		if s.Agent, err = core.SandboxExec(w.Main, w.Path, s.Agent, true); err != nil {
 			return s, err
 		}

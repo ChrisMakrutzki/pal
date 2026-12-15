@@ -199,6 +199,28 @@ func TestOpenSandbox(t *testing.T) {
 	}
 }
 
+// Opening a sandboxed space with an agent but without the git identity its env lists makes no container and no
+// space; without an agent it opens as before.
+func TestOpenSandboxIdentity(t *testing.T) {
+	config := withSandbox + "env = [\"GIT_AUTHOR_NAME\"]\n"
+	f := setup(t, config, "", "")
+	t.Setenv("GIT_AUTHOR_NAME", "")
+	os.Unsetenv("GIT_AUTHOR_NAME")
+	r, err := Open(recHost{log: f.log}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{Agent: []string{"claude"}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "GIT_AUTHOR_NAME") || r.Created {
+		t.Errorf("agent: %+v %v", r, err)
+	}
+	if len(*f.log) != 0 {
+		t.Errorf("agent: calls %q, want none", *f.log)
+	}
+
+	f = setup(t, config, "", "")
+	r, err = Open(recHost{log: f.log}, f.main, core.Target{Kind: "path", Key: f.worktree}, Options{}, nil)
+	if want := []string{"container list", "container run", "create"}; err != nil || !r.Created || !reflect.DeepEqual(*f.log, want) {
+		t.Errorf("no agent: %+v %v, calls %q, want %q", r, err, *f.log, want)
+	}
+}
+
 // plant replaces the worktree's .pal with a folder of its own holding config, as a container could.
 func plant(t *testing.T, f fixture, config string) {
 	t.Helper()
