@@ -106,6 +106,62 @@ func TestAgentListClaudeDir(t *testing.T) {
 	}
 }
 
+// agent list reads each space's sandbox config once, however many folders of it the agents are in.
+func TestAgentListReadsEachSpaceConfigOnce(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	f := &placesFake{}
+	boxed := repoCtx(t, f, withSandbox)
+	git(t, boxed.Main, "commit", "-q", "--allow-empty", "-m", "base")
+	wt := boxed.Main + ".feat"
+	git(t, boxed.Main, "worktree", "add", "-q", "-b", "feat", wt)
+	broken := repoCtx(t, f, "not = = toml\n")
+	sub, brokenSub := filepath.Join(wt, "sub"), filepath.Join(broken.Main, "sub")
+	for _, d := range []string{sub, brokenSub} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := map[string]int{}
+	t.Cleanup(func() { claudeDirOf = sandbox.ClaudeDirOf })
+	claudeDirOf = func(main, worktree string) (string, error) {
+		calls[worktree]++
+		return sandbox.ClaudeDirOf(main, worktree)
+	}
+	f.ps = placeList{
+		{ID: "1", Agent: "claude", Dir: wt},
+		{ID: "2", Agent: "claude", Dir: sub},
+		{ID: "3", Agent: "codex", Dir: sub},
+		{ID: "4", Agent: "claude", Dir: broken.Main},
+		{ID: "5", Agent: "claude", Dir: brokenSub},
+	}
+	res, err := agentList(boxed, &Step{vals: Values{Named: map[string]string{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sandbox.ClaudeDir(core.SandboxName(boxed.Main, wt))
+	l := res.(AgentList)
+	if len(l) != len(f.ps) {
+		t.Fatalf("list %+v", l)
+	}
+	for _, a := range l {
+		w := ""
+		if a.ID <= "3" {
+			w = want
+		}
+		if a.ClaudeDir != w {
+			t.Errorf("agent %s: claude dir %q, want %q", a.ID, a.ClaudeDir, w)
+		}
+	}
+	if len(calls) != 2 {
+		t.Errorf("config reads %v, want one for each of 2 spaces", calls)
+	}
+	for w, n := range calls {
+		if n != 1 {
+			t.Errorf("config of %s read %d times, want once", w, n)
+		}
+	}
+}
+
 // agent wait takes several ids as one value; agent list takes its filters.
 func TestAgentArgsBind(t *testing.T) {
 	bind := func(line string) *Step {
