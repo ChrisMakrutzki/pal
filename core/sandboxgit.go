@@ -15,12 +15,33 @@ import (
 // GitRecord is the host's record of a sandboxed linked worktree, written when its space opens (see sandbox.Ensure):
 // its main checkout, the worktree and the worktree's git dir in <main>/.git/worktrees. The container can write the
 // worktree's .git file and its git dir, not the record, so git that pal runs in the worktree uses the record's
-// paths, never what those files say (see Command).
+// paths, never what those files say (see Command). Branch is the worktree's branch when the record was first written,
+// before any container ran ("": detached, unreadable, or a record from before pal recorded it); only that branch is
+// ever deleted with the worktree.
 type GitRecord struct {
 	Main     string `json:"main"`
 	Worktree string `json:"worktree"`
 	GitDir   string `json:"gitdir"`
+	Branch   string `json:"branch,omitempty"`
 	Name     string `json:"-"` // the container, whose state dir holds the record
+}
+
+// HeadBranch is the branch that the HEAD in gitDir points at; "" when it is detached, can't be read or is no regular
+// file (a symlink, say).
+func HeadBranch(gitDir string) string {
+	head := filepath.Join(gitDir, "HEAD")
+	if fi, err := os.Lstat(head); err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	b, err := os.ReadFile(head)
+	if err != nil {
+		return ""
+	}
+	name, ok := strings.CutPrefix(strings.TrimRight(string(b), " \t\r\n"), "ref: refs/heads/")
+	if !ok {
+		return ""
+	}
+	return name
 }
 
 // GitRecordPath is the record of the sandbox name (a container name), next to its Claude config dir and not mounted.

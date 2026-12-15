@@ -389,10 +389,14 @@ func Remove(w Worktree, force bool, mode BranchMode) error {
 
 // RemoveWithGit removes the worktree with git in the main checkout, forced, without wt (which runs git in its
 // submodules) and its hooks; mode says what happens to its branch: BranchIfMerged deletes it with git branch -d,
-// which keeps an unmerged one.
+// which keeps an unmerged one. A branch whose name starts with - is refused before anything is removed, unless it is
+// kept.
 func RemoveWithGit(w Worktree, mode BranchMode) error {
 	if w.Path == w.Main {
 		return fmt.Errorf("%s is the main checkout", ShortPath(w.Path))
+	}
+	if mode != BranchKeep && strings.HasPrefix(w.Branch, "-") {
+		return fmt.Errorf("branch %q of %s starts with -: not deleting it (worktree kept)", w.Branch, ShortPath(w.Path))
 	}
 	if _, err := Run(w.Main, "git", "worktree", "remove", "--force", w.Path); err != nil {
 		return err
@@ -402,10 +406,10 @@ func RemoveWithGit(w Worktree, mode BranchMode) error {
 	}
 	switch mode {
 	case BranchDelete:
-		_, err := Run(w.Main, "git", "branch", "-D", w.Branch)
+		_, err := Run(w.Main, "git", "branch", "-D", "--", w.Branch)
 		return err
 	case BranchIfMerged:
-		_, _ = Run(w.Main, "git", "branch", "-d", w.Branch) // refused when not merged: kept
+		_, _ = Run(w.Main, "git", "branch", "-d", "--", w.Branch) // refused when not merged: kept
 	}
 	return nil
 }

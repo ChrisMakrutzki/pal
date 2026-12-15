@@ -29,6 +29,28 @@ func TestRemoveArgs(t *testing.T) {
 	}
 }
 
+// RemoveWithGit refuses a branch that starts with -, before it removes anything, and deletes others after --.
+func TestRemoveWithGitBranch(t *testing.T) {
+	r := newGitRepo(t)
+	err := RemoveWithGit(Worktree{Path: r.w, Branch: "-x", Main: r.m}, BranchDelete)
+	if err == nil || !strings.Contains(err.Error(), "-x") {
+		t.Errorf("branch -x: %v, want refused", err)
+	}
+	if out := gitT(t, r.m, "worktree", "list"); !strings.Contains(out, r.w) {
+		t.Errorf("branch -x: worktree gone:\n%s", out)
+	}
+
+	if err := RemoveWithGit(Worktree{Path: r.w, Branch: "feat", Main: r.m}, BranchDelete); err != nil {
+		t.Fatal(err)
+	}
+	if out := gitT(t, r.m, "worktree", "list"); strings.Contains(out, r.w) {
+		t.Errorf("worktree still listed:\n%s", out)
+	}
+	if out := gitT(t, r.m, "branch", "--list", "feat"); out != "" {
+		t.Errorf("branch feat left: %q", out)
+	}
+}
+
 func TestParseTarget(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	tests := []struct {

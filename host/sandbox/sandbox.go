@@ -607,7 +607,9 @@ func redact(err error, secrets []string) error {
 }
 
 // writeGitRecord writes the host's record of the linked worktree for the sandbox name, after checking that one already there
-// says the same (see Ensure). A main checkout gets a record of the checkout instead (core.WriteCheckoutRecord).
+// says the same (see Ensure). The worktree's branch is read from its HEAD only for the first record, before any
+// container exists; later records carry it over. A main checkout gets a record of the checkout instead
+// (core.WriteCheckoutRecord).
 func writeGitRecord(name, main, worktree string) error {
 	main, worktree = filepath.Clean(main), filepath.Clean(worktree)
 	if worktree == main {
@@ -628,6 +630,11 @@ func writeGitRecord(name, main, worktree string) error {
 	if old != nil && (old.Main != r.Main || old.Worktree != r.Worktree || old.GitDir != r.GitDir) {
 		return fmt.Errorf("sandbox: worktree %s: its .git file no longer names the git dir recorded when its sandbox was made (%s, now %s)",
 			worktree, old.GitDir, gitDir)
+	}
+	if old == nil { // no container has run yet: its HEAD is the host's
+		r.Branch = core.HeadBranch(gitDir)
+	} else { // the container may have moved HEAD since: keep what was recorded
+		r.Branch = old.Branch
 	}
 	return core.WriteGitRecord(name, r)
 }
