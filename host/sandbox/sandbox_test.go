@@ -254,3 +254,92 @@ func TestAvailable(t *testing.T) {
 		t.Error("failing: available")
 	}
 }
+
+// list171 is `container list --all --format json` as container CLI 1.7.1 prints it (trimmed): status is an object.
+const list171 = `[
+{"configuration":{"id":"buildkit","image":{"reference":"ghcr.io/apple/container-builder-shim/builder:0.13.3"}},"id":"buildkit",
+ "status":{"networks":[{"hostname":"buildkit","ipv4Address":"192.168.64.2/24","ipv4Gateway":"192.168.64.1","network":"default"}],"state":"running"}},
+{"configuration":{"id":"pal-pal-pal.feat"},"id":"pal-pal-pal.feat",
+ "status":{"networks":[{"hostname":"pal-pal-pal.feat","ipv4Address":"192.168.64.3/24","network":"default"}],"state":"running"}},
+{"configuration":{"id":"pal-pal-pal.old"},"id":"pal-pal-pal.old","status":{"networks":[],"state":"stopped"}},
+{"configuration":{"id":"pal-pal-pal.bare"},"id":"pal-pal-pal.bare","status":{"networks":[],"state":"running"}}
+]`
+
+func fakeList(t *testing.T, out string) *[]string {
+	t.Helper()
+	calls, restore := Fake(func(cmd []string, _ string) (string, error) { return out, nil })
+	t.Cleanup(restore)
+	return calls
+}
+
+func TestAddress(t *testing.T) {
+	fakeList(t, list171)
+	for name, want := range map[string]string{"pal-pal-pal.feat": "192.168.64.3", "buildkit": "192.168.64.2", "pal-pal-pal.old": "", "pal-none": ""} {
+		if got, err := Address(name); err != nil || got != want {
+			t.Errorf("Address(%s) = %q %v, want %q", name, got, err, want)
+		}
+	}
+	if _, err := Address("pal-pal-pal.bare"); err == nil || !strings.Contains(err.Error(), "pal-pal-pal.bare") {
+		t.Errorf("running without an address: %v", err)
+	}
+	// the status lookup Ensure and Stop use reads the same shape
+	calls := fakeList(t, list171)
+	c := &core.SandboxConfig{Runtime: "apple", Image: "img"}
+	if err := Stop(c, "/x/pal", "/x/pal.feat"); err != nil || !reflect.DeepEqual(*calls, []string{list, "container stop pal-pal-pal.feat"}) {
+		t.Errorf("Stop with 1.7.1 status: %q %v", *calls, err)
+	}
+}
+
+func TestSpaces(t *testing.T) {
+	fakeList(t, list171)
+	got, err := Spaces()
+	if want := []Container{{"pal-pal-pal.feat", "running", "192.168.64.3"}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Spaces: %+v %v, want %+v", got, err, want)
+	}
+}
+
+func TestInterrupt(t *testing.T) {
+	calls := fakeList(t, "")
+	if err := Interrupt("pal-pal-pal.feat", 57); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"container exec pal-pal-pal.feat sh -c kill -INT 57"}; !reflect.DeepEqual(*calls, want) {
+		t.Errorf("calls %q, want %q", *calls, want)
+	}
+}
+
+func TestLook(t *testing.T) {
+	out := "T local_address st uid\n" +
+		"T 00000000:1068 0A 111\n" + // :4200 on IPv4
+		"T 00000000000000000000000000000000:1068 0A 112\n" + // and IPv6, same pid
+		"T 0100007F:1F90 01 113\n" + // an established connection: no listener
+		"T 0100007F:1F91 0A 114\n" + // :8081, its own pid
+		"P 1 0\nA 1 sleep\x00infinity\x00\nC 1 /\n" +
+		"P 40 1\nA 40 npm\x00start\x00\nC 40 /x/pal.feat\n" +
+		"P 57 40\nA 57 /usr/bin/node\x00server.js\x00\nwith a newline\nC 57 /x/pal.feat/web\nS 57 111\nS 57 112\nS 57 113\n" +
+		"P 60 1\nA 60 python3\x00-m\x00http.server\x00\nC 60 /tmp/my dir\nS 60 114\n"
+	calls, restore := Fake(func(cmd []string, _ string) (string, error) { return out, nil })
+	defer restore()
+	s, err := Look("pal-pal-pal.feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || !strings.HasPrefix((*calls)[0], "container exec pal-pal-pal.feat sh -c ") {
+		t.Errorf("calls %q", *calls)
+	}
+	if want := []Listener{{57, 4200}, {60, 8081}}; !reflect.DeepEqual(s.Listeners, want) {
+		t.Errorf("listeners %+v, want %+v", s.Listeners, want)
+	}
+	want := map[int]Proc{
+		1:  {0, "sleep infinity", "/"},
+		40: {1, "npm start", "/x/pal.feat"},
+		57: {40, "/usr/bin/node server.js", "/x/pal.feat/web"},
+		60: {1, "python3 -m http.server", "/tmp/my dir"},
+	}
+	if !reflect.DeepEqual(s.Procs, want) {
+		t.Errorf("procs %+v, want %+v", s.Procs, want)
+	}
+	if s.Command(57) != "node" {
+		t.Errorf("Command(57) = %q", s.Command(57))
+	}
+}

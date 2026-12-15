@@ -131,7 +131,7 @@ func GetStatus(c *Ctx) (Status, error) {
 		var runs []RunState
 		for _, cfg := range cfgs {
 			if run.Running(cfgs, cfg, c.Worktree) {
-				runs = append(runs, RunState{cfg, true, run.PortIn(cfg, c.Worktree)})
+				runs = append(runs, RunState{cfg, true, run.PortIn(cfg, c.Worktree), ""})
 			}
 		}
 		mu.Lock()

@@ -17,7 +17,11 @@ import (
 // a variable so tests can see the commands an adapter runs without the app.
 var Call = call
 
-func call(out any, stdin string, name string, args ...string) error {
+// Output runs a CLI as Call does and returns its stdout as it is, for one that prints no JSON. It is a variable for
+// the same reason; Fake replaces it too.
+var Output = output
+
+func output(stdin string, name string, args ...string) (string, error) {
 	var stderr bytes.Buffer
 	cmd := exec.Command(name, args...)
 	cmd.Stderr = &stderr
@@ -30,8 +34,17 @@ func call(out any, stdin string, name string, args ...string) error {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fmt.Errorf("%s %s: %s", name, strings.Join(args, " "), msg)
+		return "", fmt.Errorf("%s %s: %s", name, strings.Join(args, " "), msg)
 	}
+	return string(b), nil
+}
+
+func call(out any, stdin string, name string, args ...string) error {
+	s, err := output(stdin, name, args...)
+	if err != nil {
+		return err
+	}
+	b := []byte(s)
 	if out == nil {
 		return nil
 	}

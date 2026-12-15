@@ -5,10 +5,12 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -138,23 +140,220 @@ func inside(p string, dirs []string) bool {
 	return false
 }
 
-// status is the container's status ("running", "stopped", …), "" when there is none.
-func status(name string) (string, error) {
+// Container is a container the CLI lists: its name, its state ("running", "stopped", …) and its IPv4 address
+// without the prefix length ("" when it has none).
+type Container struct {
+	Name, State, IP string
+}
+
+// containerStatus is a container's status as the CLI lists it: an object (CLI 1.7.1: its state and networks), or
+// the state alone as a string in older CLIs.
+type containerStatus struct {
+	State    string
+	Networks []struct {
+		IPv4 string `json:"ipv4Address"`
+	}
+}
+
+func (st *containerStatus) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &st.State); err == nil {
+		return nil
+	}
+	var o struct {
+		State    string `json:"state"`
+		Networks []struct {
+			IPv4 string `json:"ipv4Address"`
+		} `json:"networks"`
+	}
+	if err := json.Unmarshal(b, &o); err != nil {
+		return err
+	}
+	st.State, st.Networks = o.State, o.Networks
+	return nil
+}
+
+// containers are all the containers the CLI lists.
+func containers() ([]Container, error) {
 	var list []struct {
-		Status        string `json:"status"`
+		Status        containerStatus `json:"status"`
 		Configuration struct {
 			ID string `json:"id"`
 		} `json:"configuration"`
 	}
 	if err := kit.Call(&list, "", "container", "list", "--all", "--format", "json"); err != nil {
+		return nil, err
+	}
+	var out []Container
+	for _, e := range list {
+		c := Container{Name: e.Configuration.ID, State: e.Status.State}
+		if len(e.Status.Networks) > 0 {
+			c.IP, _, _ = strings.Cut(e.Status.Networks[0].IPv4, "/")
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// status is the container's status ("running", "stopped", …), "" when there is none.
+func status(name string) (string, error) {
+	cs, err := containers()
+	if err != nil {
 		return "", err
 	}
-	for _, e := range list {
-		if e.Configuration.ID == name {
-			return e.Status, nil
+	for _, c := range cs {
+		if c.Name == name {
+			return c.State, nil
 		}
 	}
 	return "", nil
+}
+
+// Address is the IPv4 address of the container name when it runs, "" when it doesn't (or there is none). A running
+// container without an address is an error.
+func Address(name string) (string, error) {
+	cs, err := containers()
+	if err != nil {
+		return "", err
+	}
+	for _, c := range cs {
+		if c.Name == name && c.State == "running" {
+			if c.IP == "" {
+				return "", fmt.Errorf("container %s runs without an IPv4 address", name)
+			}
+			return c.IP, nil
+		}
+	}
+	return "", nil
+}
+
+// Spaces are the running containers of spaces (named pal-…) that have an address.
+func Spaces() ([]Container, error) {
+	cs, err := containers()
+	if err != nil {
+		return nil, err
+	}
+	var out []Container
+	for _, c := range cs {
+		if c.State == "running" && strings.HasPrefix(c.Name, "pal-") && c.IP != "" {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// Listener is a TCP socket listening in a container: its port and the pid (in the container) that owns it.
+type Listener struct {
+	PID, Port int
+}
+
+// Proc is a process in a container: its parent, its arguments (joined by spaces) and its working directory (a host
+// path, as mounts sit at their host paths).
+type Proc struct {
+	PPID int
+	Args string
+	Cwd  string
+}
+
+// Snapshot is what runs in a container: its listeners, one per pid and port, and every process by pid.
+type Snapshot struct {
+	Listeners []Listener
+	Procs     map[int]Proc
+}
+
+// Command is the program pid runs: the base name of its first argument.
+func (s Snapshot) Command(pid int) string {
+	f := strings.Fields(s.Procs[pid].Args)
+	if len(f) == 0 {
+		return ""
+	}
+	return filepath.Base(f[0])
+}
+
+// snapshotScript prints what Look parses, from /proc alone (base images may lack ss and ps): "T <local address>
+// <state> <inode>" per row of /proc/net/tcp and tcp6, then per process (but its own shell) "P <pid> <ppid>",
+// "A <pid> <cmdline>" (NUL-separated), "C <pid> <cwd>" and "S <pid> <inode>" per socket it holds.
+const snapshotScript = `for f in /proc/net/tcp /proc/net/tcp6; do
+  [ -r "$f" ] && while read -r _ l _ s _ _ _ _ _ i _; do echo "T $l $s $i"; done < "$f"
+done
+for d in /proc/[0-9]*; do
+  p=${d#/proc/}; pp=
+  [ "$p" = $$ ] || [ ! -r "$d/status" ] && continue
+  while read -r k v; do [ "$k" = PPid: ] && pp=$v && break; done < "$d/status"
+  echo "P $p $pp"
+  printf 'A %s ' "$p"; cat "$d/cmdline" 2>/dev/null; echo
+  echo "C $p $(readlink "$d/cwd" 2>/dev/null)"
+  for f in "$d"/fd/*; do
+    l=$(readlink "$f" 2>/dev/null)
+    case $l in socket:\[*) l=${l#socket:[}; echo "S $p ${l%]}";; esac
+  done
+done`
+
+// Look is a snapshot of what runs in the container name: one container exec.
+func Look(name string) (Snapshot, error) {
+	out, err := kit.Output("", "container", "exec", name, "sh", "-c", snapshotScript)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return parseSnapshot(out), nil
+}
+
+// parseSnapshot reads snapshotScript's output; a line it doesn't know (an argument with a newline) is skipped.
+func parseSnapshot(out string) Snapshot {
+	s := Snapshot{Procs: map[int]Proc{}}
+	ports := map[string]int{} // listening socket inode → port
+	owners := map[string][]int{}
+	for _, line := range strings.Split(out, "\n") {
+		kind, rest, _ := strings.Cut(line, " ")
+		id, val, _ := strings.Cut(rest, " ")
+		switch kind {
+		case "T":
+			addr, inode, _ := strings.Cut(val, " ")
+			_, hex, _ := strings.Cut(id, ":")
+			port, err := strconv.ParseInt(hex, 16, 32)
+			if addr == "0A" && err == nil && inode != "0" {
+				ports[inode] = int(port)
+			}
+			continue
+		case "P", "A", "C", "S":
+		default:
+			continue
+		}
+		pid, err := strconv.Atoi(id)
+		if err != nil {
+			continue
+		}
+		p := s.Procs[pid]
+		switch kind {
+		case "P":
+			p.PPID, _ = strconv.Atoi(val)
+		case "A":
+			p.Args = strings.TrimSpace(strings.ReplaceAll(val, "\x00", " "))
+		case "C":
+			p.Cwd = val
+		case "S":
+			owners[val] = append(owners[val], pid)
+		}
+		s.Procs[pid] = p
+	}
+	seen := map[Listener]bool{}
+	for inode, port := range ports {
+		for _, pid := range owners[inode] {
+			if l := (Listener{pid, port}); !seen[l] {
+				seen[l] = true
+				s.Listeners = append(s.Listeners, l)
+			}
+		}
+	}
+	sort.Slice(s.Listeners, func(i, j int) bool {
+		a, b := s.Listeners[i], s.Listeners[j]
+		return a.Port < b.Port || a.Port == b.Port && a.PID < b.PID
+	})
+	return s
+}
+
+// Interrupt sends SIGINT to pid in the container name, with the shell's kill (the image may have no /bin/kill).
+func Interrupt(name string, pid int) error {
+	return kit.Call(nil, "", "container", "exec", name, "sh", "-c", "kill -INT "+strconv.Itoa(pid))
 }
 
 // Ensure has the space's container running, for a space about to open: made when there is none (from the config as
