@@ -40,7 +40,7 @@ func (h failHost) Close(id string) error {
 
 // fixture is a main checkout with a linked worktree, a fake wt on PATH (copy-ignored does nothing, remove removes
 // the worktree with git, or refuses when $WT_REFUSE is set; with $WT_LOG set, each call is logged there as wt
-// <verb>), and a fake container CLI whose calls go to log, like the host's, after the wt calls logged since the last
+// <verb>; with $WT_ARGS set, its arguments are logged there), and a fake container CLI whose calls go to log, like the host's, after the wt calls logged since the last
 // one (see logWt). running is the container
 // list says is running; fail is a container verb that fails.
 type fixture struct {
@@ -77,6 +77,7 @@ func setup(t *testing.T, config string, running string, fail string) fixture {
 	wtLog := filepath.Join(root, "wt.log")
 	wt := `#!/bin/sh
 [ -n "$WT_LOG" ] && echo "wt $3" >> "$WT_LOG"
+[ -n "$WT_ARGS" ] && echo "$*" >> "$WT_ARGS"
 case " $* " in
 *" step copy-ignored "*) exit 0 ;;
 *" remove "*)
@@ -225,7 +226,7 @@ const container = "pal-repo-repo.feat"
 func (f fixture) record(t *testing.T) {
 	t.Helper()
 	g := filepath.Join(f.main, ".git", "worktrees", "repo.feat")
-	if err := core.WriteGitRecord(container, core.GitRecord{Main: f.main, Worktree: f.worktree, GitDir: g}); err != nil {
+	if err := core.WriteGitRecord(container, core.GitRecord{Main: f.main, Worktree: f.worktree, GitDir: g, Branch: "feat"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -380,6 +381,148 @@ func TestRemoveWorktreeSandboxSubmodule(t *testing.T) {
 		if _, err := os.Stat(marker); err == nil {
 			t.Error("the submodule's config ran on the host")
 		}
+	}
+}
+
+// A recorded worktree whose HEAD its container pointed at another branch keeps that branch, and the recorded one: a
+// branch delete is refused before anything is removed, and cleanup removes the worktree but keeps its branch.
+func TestRemoveWorktreeSandboxForeignBranch(t *testing.T) {
+	branchThere := func(f fixture, b string) bool {
+		return exec.Command("git", "-C", f.main, "rev-parse", "--verify", "-q", "refs/heads/"+b).Run() == nil
+	}
+	setupForeign := func(t *testing.T, sub bool) fixture {
+		t.Helper()
+		f := setup(t, withSandbox, container, "")
+		if sub {
+			f.tamper(t, "submodule", filepath.Join(filepath.Dir(f.main), "PWNED"))
+		}
+		f.record(t)
+		for _, args := range [][]string{
+			{"checkout", "-q", "-b", "other-work"},
+			{"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "other"},
+			{"checkout", "-q", "main"},
+		} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = f.main
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		head := filepath.Join(f.main, ".git", "worktrees", "repo.feat", "HEAD")
+		if err := os.WriteFile(head, []byte("ref: refs/heads/other-work\n"), 0o644); err != nil { // as the container could
+			t.Fatal(err)
+		}
+		w, err := Find(f.main, f.worktree)
+		if err != nil || w.Branch != "other-work" {
+			t.Fatalf("Find: %+v %v, want branch other-work", w, err)
+		}
+		f.w = w
+		f.logWt(t)
+		return f
+	}
+	for _, sub := range []bool{false, true} {
+		t.Run(map[bool]string{false: "wt", true: "git"}[sub], func(t *testing.T) {
+			f := setupForeign(t, sub)
+			r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, sub, core.BranchDelete)
+			f.wtCalls()
+			if r.Removed || err == nil || !strings.Contains(err.Error(), "--keep-branch") || !strings.Contains(err.Error(), "worktree kept") ||
+				!strings.Contains(err.Error(), `branch "feat" was recorded`) || !strings.Contains(err.Error(), `points at "other-work"`) {
+				t.Errorf("delete: %+v %v, want refused naming feat, other-work and --keep-branch", r, err)
+			}
+			if slices.Contains(*f.log, "wt remove") || slices.Contains(*f.log, "container delete") {
+				t.Errorf("delete: calls %q, want no wt remove, no container delete", *f.log)
+			}
+			if _, err := os.Stat(f.worktree); err != nil {
+				t.Errorf("delete: worktree gone: %v", err)
+			}
+			if !branchThere(f, "other-work") || !branchThere(f, "feat") {
+				t.Errorf("delete: branches other-work %v, feat %v, want both there", branchThere(f, "other-work"), branchThere(f, "feat"))
+			}
+
+			f = setupForeign(t, sub)
+			args := filepath.Join(filepath.Dir(f.main), "wt.args")
+			t.Setenv("WT_ARGS", args)
+			r, err = RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, sub, core.BranchIfMerged)
+			if err != nil || !r.Removed {
+				t.Errorf("if merged: %+v %v, want removed", r, err)
+			}
+			if _, err := os.Stat(f.worktree); !os.IsNotExist(err) {
+				t.Errorf("if merged: worktree left: %v", err)
+			}
+			if !branchThere(f, "other-work") {
+				t.Error("if merged: other-work deleted")
+			}
+			if b, _ := os.ReadFile(args); !sub && !strings.Contains(string(b), "--no-delete-branch") {
+				t.Errorf("if merged: wt args %q, want --no-delete-branch", b)
+			}
+		})
+	}
+}
+
+// A worktree listed detached whose HEAD its container then pointed at a branch keeps that branch: wt -D would
+// delete it, reading the same HEAD.
+func TestRemoveWorktreeSandboxDetachedThenBranch(t *testing.T) {
+	f := setup(t, withSandbox, container, "")
+	f.record(t)
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		cmd.Dir = f.main
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("branch", "other-work")
+	git("-C", f.worktree, "checkout", "-q", "--detach")
+	w, err := Find(f.main, f.worktree)
+	if err != nil || w.Branch != "" {
+		t.Fatalf("Find: %+v %v, want detached", w, err)
+	}
+	head := filepath.Join(f.main, ".git", "worktrees", "repo.feat", "HEAD")
+	if err := os.WriteFile(head, []byte("ref: refs/heads/other-work\n"), 0o644); err != nil { // after the listing
+		t.Fatal(err)
+	}
+	f.logWt(t)
+	r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, w, false, core.BranchDelete)
+	f.wtCalls()
+	if r.Removed || err == nil || !strings.Contains(err.Error(), `points at "other-work"`) || !strings.Contains(err.Error(), "worktree kept") {
+		t.Errorf("RemoveWorktree: %+v %v, want refused naming other-work", r, err)
+	}
+	if slices.Contains(*f.log, "wt remove") || slices.Contains(*f.log, "container delete") {
+		t.Errorf("calls %q, want no wt remove, no container delete", *f.log)
+	}
+	if exec.Command("git", "-C", f.main, "rev-parse", "--verify", "-q", "refs/heads/other-work").Run() != nil {
+		t.Error("other-work deleted")
+	}
+}
+
+// A record from before pal recorded the branch confirms none: a branch delete is refused, a kept branch is fine.
+func TestRemoveWorktreeSandboxNoRecordedBranch(t *testing.T) {
+	f := setup(t, withSandbox, container, "")
+	g := filepath.Join(f.main, ".git", "worktrees", "repo.feat")
+	if err := core.WriteGitRecord(container, core.GitRecord{Main: f.main, Worktree: f.worktree, GitDir: g}); err != nil {
+		t.Fatal(err)
+	}
+	f.logWt(t)
+	r, err := RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchDelete)
+	f.wtCalls()
+	if r.Removed || err == nil || !strings.Contains(err.Error(), "no branch was recorded") || !strings.Contains(err.Error(), "--keep-branch") ||
+		!strings.Contains(err.Error(), "worktree kept") {
+		t.Errorf("delete: %+v %v, want refused", r, err)
+	}
+	if slices.Contains(*f.log, "wt remove") || slices.Contains(*f.log, "container delete") {
+		t.Errorf("delete: calls %q, want no wt remove, no container delete", *f.log)
+	}
+	if _, err := os.Stat(f.worktree); err != nil {
+		t.Errorf("delete: worktree gone: %v", err)
+	}
+
+	r, err = RemoveWorktree(recHost{log: f.log, id: "s1"}, f.w, false, core.BranchKeep)
+	if err != nil || !r.Removed {
+		t.Errorf("keep: %+v %v, want removed", r, err)
+	}
+	if exec.Command("git", "-C", f.main, "rev-parse", "--verify", "-q", "refs/heads/feat").Run() != nil {
+		t.Error("keep: feat deleted")
 	}
 }
 

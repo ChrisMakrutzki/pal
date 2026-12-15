@@ -836,6 +836,62 @@ func TestEnsureRecordsGitDir(t *testing.T) {
 	}
 }
 
+// The first record holds the worktree's branch, read from its HEAD; later ones carry it over, whatever HEAD says by
+// then (the container can write it). A detached HEAD records none.
+func TestEnsureRecordsBranch(t *testing.T) {
+	_, main, worktree := repo(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c := &core.SandboxConfig{Runtime: "apple", Image: "img"}
+	name := Name(main, worktree)
+	gitDir := filepath.Join(main, ".git", "worktrees", "main.feat")
+	fake(t, nil, "")
+	if err := Ensure(c, main, worktree, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := core.ReadGitRecord(name); err != nil || r == nil || r.Branch != "feat" {
+		t.Fatalf("first record %+v %v, want branch feat", r, err)
+	}
+
+	git(t, main, "branch", "other")
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake(t, map[string]string{name: "stopped"}, "")
+	if err := Ensure(c, main, worktree, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := core.ReadGitRecord(name); err != nil || r == nil || r.Branch != "feat" {
+		t.Errorf("record after HEAD moved %+v %v, want branch feat still", r, err)
+	}
+
+	_, main, worktree = repo(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // the container's name is the same as before
+	name = Name(main, worktree)
+	git(t, worktree, "checkout", "-q", "--detach")
+	fake(t, nil, "")
+	if err := Ensure(c, main, worktree, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := core.ReadGitRecord(name); err != nil || r == nil || r.Branch != "" {
+		t.Errorf("detached: record %+v %v, want no branch", r, err)
+	}
+
+	// a container made before records were, with none yet: its HEAD may be the container's, so no branch
+	_, main, worktree = repo(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	name = Name(main, worktree)
+	for _, st := range []string{"stopped", "running"} {
+		os.Remove(core.GitRecordPath(name))
+		fake(t, map[string]string{name: st}, "")
+		if err := Ensure(c, main, worktree, nil); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := core.ReadGitRecord(name); err != nil || r == nil || r.Branch != "" {
+			t.Errorf("container %s: record %+v %v, want no branch", st, r, err)
+		}
+	}
+}
+
 // A main checkout gets a record of the checkout, which is no git record: git there stays unpinned.
 func TestEnsureRecordsMainCheckout(t *testing.T) {
 	_, main, _ := repo(t)
