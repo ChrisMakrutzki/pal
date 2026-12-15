@@ -49,6 +49,26 @@ func TestClaudeStatus(t *testing.T) {
 	}
 }
 
+// The host's record is read plainly: claude on the host writes it, so a symlinked one is followed.
+func TestClaudeStatusFollowsLink(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	if err := os.MkdirAll(filepath.Join(cfg, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "rec.json")
+	if err := os.WriteFile(target, []byte(`{"status":"busy"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(cfg, "sessions", "8.json")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := ClaudeStatus(8); got != "working" {
+		t.Errorf("through a link: %q, want working", got)
+	}
+}
+
 func TestClaudeStatusInClaudeConfigDir(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := t.TempDir()
