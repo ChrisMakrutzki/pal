@@ -3,6 +3,7 @@ package rex
 import (
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -72,7 +73,9 @@ func (places) Places() ([]host.Place, error) {
 						if proc.Foreground.Cwd != "" {
 							p.Dir = proc.Foreground.Cwd
 						}
-						if st, since := kit.ClaudeStatus(proc.Foreground.PID); st != "" {
+						if a, st, since := reported(s.ID, b.ID, proc.Foreground.PID, proc.Foreground.Name); st != "" {
+							p.Agent, p.Status, p.Since = a, st, since
+						} else if st, since := kit.ClaudeStatus(proc.Foreground.PID); st != "" {
 							p.Agent, p.Status, p.Since = "claude", st, since
 						} else {
 							p.Agent = foregroundAgent(proc.Foreground.PID, proc.Foreground.Name) // no status of its own
@@ -110,7 +113,7 @@ func locate(id string) (session, window, block string, err error) {
 	case 1:
 		block = f[0]
 	default:
-		return "", "", "", fmt.Errorf("bad Rex place %q (see: pal agent list)", id)
+		return "", "", "", fmt.Errorf("bad Rex place %q (see: pal complete go)", id)
 	}
 	var l struct {
 		Sessions []struct {
@@ -135,47 +138,49 @@ func locate(id string) (session, window, block string, err error) {
 			}
 		}
 	}
-	return "", "", "", fmt.Errorf("no Rex terminal %s (see: pal agent list)", id)
+	return "", "", "", fmt.Errorf("no Rex terminal %s (see: pal complete go)", id)
 }
 
-func ids(id string) (session, block string, err error) {
-	session, _, block, err = locate(id)
-	return session, block, err
-}
-
-func (places) Status(id string) (string, error) {
-	session, block, err := ids(id)
-	if err != nil {
-		return "", err
+// reported is the status the foreground program (pid, name) of a block reported to Rex (OSC 7501: idle, working,
+// done, blocked or error) and the agent it names, "" when it reported none. A record left by a program that has
+// since exited belongs to another owner and is ignored; a shell is not asked.
+func reported(session, block string, pid int, name string) (agent, status string, since time.Time) {
+	var r struct {
+		Records []struct {
+			ID      string    `json:"id"`
+			State   string    `json:"state"`
+			App     string    `json:"effective_app"`
+			Updated time.Time `json:"updated_at"`
+			Owner   *struct {
+				PID  int    `json:"pid"`
+				Name string `json:"name"`
+			} `json:"owner"`
+		} `json:"records"`
 	}
-	var proc struct {
-		Foreground struct {
-			PID  int    `json:"pid"`
-			Name string `json:"name"`
-		} `json:"foreground"`
+	if isShell(name) || rexAPI(&r, session, "block.method", map[string]any{"block_id": block, "method": "program_status"}) != nil {
+		return "", "", time.Time{}
 	}
-	if err := rexAPI(&proc, session, "block.method", map[string]any{"block_id": block, "method": "process"}); err != nil {
-		return "", err
-	}
-	st, _ := kit.ClaudeStatus(proc.Foreground.PID)
-	if st == "" {
-		a := foregroundAgent(proc.Foreground.PID, proc.Foreground.Name)
-		if a == "claude" { // up, but no session record yet: not ready, unlike an agent Rex can never read
-			return "", fmt.Errorf("claude in %s is starting", id)
+	for _, x := range r.Records {
+		if x.ID != "" || x.State == "" || x.Owner == nil || x.Owner.PID != pid || x.Owner.Name != name {
+			continue
 		}
-		if a != "" {
-			return "", noStatus(fmt.Sprintf("%s runs in %s, but only claude tells Rex users whether it is working (the herdr app knows for every agent)", a, id))
+		agent = foregroundAgent(pid, name)
+		if agent == "" {
+			agent = x.App
 		}
-		return "", fmt.Errorf("no agent runs in %s", id)
+		return agent, x.State, x.Updated
 	}
-	return st, nil
+	return "", "", time.Time{}
 }
 
-// noStatus is an agent running whose status Rex can't tell: host.ErrNoStatus, with its own message.
-type noStatus string
-
-func (e noStatus) Error() string { return string(e) }
-func (e noStatus) Unwrap() error { return host.ErrNoStatus }
+// isShell says whether a foreground program named name is a shell at its prompt, which reports no status.
+func isShell(name string) bool {
+	switch filepath.Base(strings.TrimPrefix(name, "-")) {
+	case "zsh", "bash", "fish", "sh", "dash", "nu", "pwsh":
+		return true
+	}
+	return false
+}
 
 // foregroundAgent is the known agent (claude, codex, pi) that the foreground program pid named name runs, or "".
 // Only a script runtime's command line is read, so a shell costs nothing.
@@ -188,35 +193,6 @@ func foregroundAgent(pid int, name string) string {
 		return ""
 	}
 	return host.AgentOf(name, string(out))
-}
-
-// Send types text and presses Enter. Several lines go in as a bracketed paste, so their newlines stay in the message
-// instead of submitting it early (claude and other agents turn bracketed paste on).
-func (places) Send(id, text string) error {
-	session, block, err := ids(id)
-	if err != nil {
-		return err
-	}
-	if strings.Contains(text, "\n") {
-		text = "\x1b[200~" + text + "\x1b[201~"
-	}
-	if err := rexWrite(session, block, text); err != nil {
-		return err
-	}
-	time.Sleep(150 * time.Millisecond)
-	return rexWrite(session, block, "\r")
-}
-
-func (places) Read(id string, lines int) (string, error) {
-	session, block, err := ids(id)
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.Command("rex", "capture", "-s", session, "-b", block).Output()
-	if err != nil {
-		return "", fmt.Errorf("rex capture: %v", err)
-	}
-	return kit.Tail(string(out), lines), nil
 }
 
 // programs: Rex's sessions, through the rex CLI.

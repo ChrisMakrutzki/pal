@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ChrisMakrutzki/pal/host"
 )
 
 // fakeAgents puts programs named names, and nothing else, on PATH for the test: the agents it has installed.
@@ -105,8 +103,8 @@ func TestMatch(t *testing.T) {
 	if _, _, err := r.Match([]string{"bogus"}); !errors.As(err, &ue) {
 		t.Errorf("unknown: %v", err)
 	}
-	if got := r.Next([]string{"open"}); !reflect.DeepEqual(got, []string{"finder", "github", "issue", "pr"}) {
-		t.Errorf("Next(open) = %q", got)
+	if got := r.Next([]string{"run"}); !reflect.DeepEqual(got, []string{"list", "logs", "start", "stop", "wait"}) {
+		t.Errorf("Next(run) = %q", got)
 	}
 }
 
@@ -195,9 +193,6 @@ func TestUsage(t *testing.T) {
 	if got := find(t, "space new").Usage(); got != "space new <target> [--agent <agent>] [--task <task>] [--model <model>] [--allow-dir <allow-dir>…] [--no-focus] [--base <base>]" {
 		t.Errorf("Usage = %s", got)
 	}
-	if got := find(t, "agent start").Usage(); got != "agent start [<agent>] [--task <task>] [--model <model>] [--allow-dir <allow-dir>…] [--label <label>]" {
-		t.Errorf("Usage = %s", got)
-	}
 }
 
 // A repeatable flag keeps every value, in order, through the command's step.
@@ -243,26 +238,26 @@ func TestAgentCommand(t *testing.T) {
 		step string
 		want []string
 	}{
-		{"agent.start claude --model sonnet --allow-dir " + tmp, []string{"claude", "--model", "sonnet", "--add-dir", tmp}},
-		{"agent.start codex --allow-dir sub", []string{"codex", "--add-dir", filepath.Join(c.Dir, "sub")}},
-		{"agent.start claude --allow-dir ~/notes", []string{"claude", "--add-dir", filepath.Join(home, "notes")}},
-		{"agent.start --model m", []string{"claude", "--model", "m"}},
-		{"agent.start 'claude --verbose' --model opus", []string{"claude", "--verbose", "--model", "opus"}},
-		{"agent.start pi --model x", []string{"pi", "--model", "x"}},
-		{"agent.start claude", []string{"claude"}},
+		{"space.open t --agent claude --model sonnet --allow-dir " + tmp, []string{"claude", "--model", "sonnet", "--add-dir", tmp}},
+		{"space.open t --agent codex --allow-dir sub", []string{"codex", "--add-dir", filepath.Join(c.Dir, "sub")}},
+		{"space.open t --agent claude --allow-dir ~/notes", []string{"claude", "--add-dir", filepath.Join(home, "notes")}},
+		{"space.open t --model m", []string{"claude", "--model", "m"}},
+		{"space.open t --agent 'claude --verbose' --model opus", []string{"claude", "--verbose", "--model", "opus"}},
+		{"space.open t --agent pi --model x", []string{"pi", "--model", "x"}},
+		{"space.open t --agent claude", []string{"claude"}},
 	} {
 		if got, err := cmd(tc.step); err != nil || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %q, %v; want %q", tc.step, got, err, tc.want)
 		}
 	}
-	if _, err := cmd("agent.start claude --allow-dir nope"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+	if _, err := cmd("space.open t --agent claude --allow-dir nope"); err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Errorf("missing directory: %v", err)
 	}
-	if _, err := cmd("agent.start pi --allow-dir " + tmp); err == nil || !strings.Contains(err.Error(), "pi has no option for --allow-dir") {
+	if _, err := cmd("space.open t --agent pi --allow-dir " + tmp); err == nil || !strings.Contains(err.Error(), "pi has no option for --allow-dir") {
 		t.Errorf("pi --allow-dir: %v", err)
 	}
 	fakeAgents(t, "codex")
-	if got, err := cmd("agent.start --allow-dir " + tmp); err != nil || !reflect.DeepEqual(got, []string{"codex", "--add-dir", tmp}) {
+	if got, err := cmd("space.open t --allow-dir " + tmp); err != nil || !reflect.DeepEqual(got, []string{"codex", "--add-dir", tmp}) {
 		t.Errorf("default codex: %q, %v", got, err)
 	}
 }
@@ -346,7 +341,7 @@ func TestHasCandidates(t *testing.T) {
 func ctx(t *testing.T) *Ctx {
 	t.Helper()
 	dir := t.TempDir()
-	c := NewCtx(host.None{}, dir)
+	c := NewCtx(nil, dir)
 	c.Capture = true
 	return c
 }
@@ -358,7 +353,7 @@ func (r *record) Done(StepReport) {}
 
 func TestPlan(t *testing.T) {
 	c := ctx(t)
-	cmd := find(t, "open finder")
+	cmd := &Command{Name: "open finder", Args: []Arg{worktreeArg}, Steps: []string{"open.app Finder $worktree"}}
 	v, _ := cmd.Bind(nil, c.Vars)
 	steps, err := Plan(c, cmd, v)
 	if err != nil || len(steps) != 1 || steps[0] != "open.app Finder "+c.Worktree {
@@ -402,18 +397,6 @@ func TestRunStopsAtFailure(t *testing.T) {
 	}
 }
 
-func TestNoneTerminalsDetached(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	dir := t.TempDir()
-	nt := &host.NoneTerminals{}
-	if err := nt.RunInTab("run: hello", dir, "echo started", true); err != nil {
-		t.Fatal(err)
-	}
-	if nt.PID == 0 || !strings.HasSuffix(nt.Log, filepath.Base(dir)+"-hello.log") {
-		t.Errorf("pid %d log %s", nt.PID, nt.Log)
-	}
-}
-
 func TestExpandOperators(t *testing.T) {
 	vars := map[string]string{"set": "yes", "empty": "", "port": "4200"}
 	for in, want := range map[string]string{
@@ -444,13 +427,13 @@ func TestExpandOperators(t *testing.T) {
 func TestContextVars(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, ".pal", "config.toml"), "[[run]]\nname = \"dev\"\ncommand = \"x\"\nport = 4321\n")
-	c := NewCtx(host.None{}, dir)
+	c := NewCtx(nil, dir)
 	if c.Vars["PORT"] != "4321" {
 		t.Errorf("PORT = %q", c.Vars["PORT"])
 	}
-	cmd := &Command{Name: "x", Steps: []string{"open.url http://localhost:${PORT:?no port}/"}}
+	cmd := &Command{Name: "x", Steps: []string{"open.app Safari http://localhost:${PORT:?no port}/"}}
 	steps, err := Plan(c, cmd, Values{})
-	if err != nil || steps[0] != "open.url http://localhost:4321/" {
+	if err != nil || steps[0] != "open.app Safari http://localhost:4321/" {
 		t.Errorf("Plan = %q, %v", steps, err)
 	}
 	delete(c.Vars, "PORT")
@@ -482,25 +465,19 @@ func TestURLTarget(t *testing.T) {
 
 // A value that looks like an option stays the argument the step wrote it as.
 func TestStepValueStartingWithDashes(t *testing.T) {
-	_, s, _, err := prepare("agent.send $agent $text --wait=$wait", map[string]string{"agent": "a1", "text": "--force it", "wait": "true"})
+	_, s, _, err := prepare("run.wait $config $text --timeout=$t", map[string]string{"config": "a1", "text": "--force it", "t": "5"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Str("text") != "--force it" || !s.Bool("wait") || s.Str("agent") != "a1" {
+	if s.Str("text") != "--force it" || s.Str("timeout") != "5" || s.Str("config") != "a1" {
 		t.Errorf("read %v", s.vals.Named)
 	}
 	// and an option the step wrote stays one; an empty value is a missing argument
-	if _, _, _, err := prepare("agent.send $agent $text", map[string]string{"agent": "a1"}); err == nil || !strings.Contains(err.Error(), "missing <text>") {
+	if _, _, _, err := prepare("run.wait $config $text", map[string]string{"config": "a1"}); err == nil || !strings.Contains(err.Error(), "missing <text>") {
 		t.Errorf("empty text: %v", err)
 	}
-	if _, _, _, err := prepare("agent.send a b --nope", nil); err == nil || !strings.Contains(err.Error(), "unknown option") {
+	if _, _, _, err := prepare("run.wait a b --nope", nil); err == nil || !strings.Contains(err.Error(), "unknown option") {
 		t.Errorf("unknown option: %v", err)
-	}
-	if _, s, _, err := prepare("agent.wait a1 --after-start", nil); err != nil || !s.Bool("after_start") {
-		t.Errorf("--after-start: %v", err)
-	}
-	if _, s, _, err := prepare("agent.wait a1 --through-prompts", nil); err != nil || !s.Bool("through_prompts") {
-		t.Errorf("--through-prompts: %v", err)
 	}
 }
 

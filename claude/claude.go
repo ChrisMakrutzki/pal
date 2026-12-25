@@ -1,6 +1,6 @@
-// Package claude finds the Claude Code instances running in a terminal app and restarts them on a new version,
+// Package claude finds the Claude Code instances running in Rex and restarts them on a new version,
 // resuming their conversations. Claude keeps a record of each running instance in ~/.claude/sessions/<pid>.json (or
-// $CLAUDE_CONFIG_DIR/sessions); the terminal apps say which of their terminals runs which pid, and type into it.
+// $CLAUDE_CONFIG_DIR/sessions); Rex says which of its terminals runs which pid, and types into it.
 package claude
 
 import (
@@ -17,7 +17,7 @@ import (
 	"github.com/ChrisMakrutzki/pal/host"
 )
 
-// Terminals is one terminal app: what runs in the foreground of its terminals, and typing a line into one.
+// Terminals is Rex: what runs in the foreground of its terminals, and typing a line into one.
 type Terminals = host.Programs
 
 // Foreground is a program in the foreground of a terminal.

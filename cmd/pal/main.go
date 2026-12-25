@@ -1,6 +1,5 @@
-// pal is a command prompt for spaces, worktrees, run configurations and project commands, in whatever terminal app
-// it runs in or a plain terminal. This is its CLI; the same commands back the prompt. The apps it ships with are the
-// adapter packages imported below.
+// pal is a command prompt for spaces, worktrees, run configurations and project commands in Rex, and the viewer for
+// reviewing an agent's plan or diff. This is its CLI; the same commands back the prompt.
 //
 //	pal <command…> [args] [flags]   run a command, e.g. pal space new pr:123, pal run start Staging
 //	pal list [--steps] [--json]     the commands (or the built-in steps) for this directory
@@ -8,7 +7,7 @@
 //	pal help <command…>             a command's usage, arguments and steps
 //	pal                             the prompt (at a terminal)
 //
-// Flags (anywhere): -C dir, --host app|none|auto[,…], --on machine, --session id, --json, --dry-run, --detach, --help.
+// Flags (anywhere): -C dir, --json, --dry-run, --help.
 // Exit status: 0 done, 1 a step failed, 2 a usage error (unknown command, missing or bad argument).
 package main
 
@@ -26,17 +25,13 @@ import (
 
 	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
-	_ "github.com/ChrisMakrutzki/pal/host/herdrapp"
-	_ "github.com/ChrisMakrutzki/pal/host/rex"
+	"github.com/ChrisMakrutzki/pal/host/rex"
 	"github.com/ChrisMakrutzki/pal/internal/pal"
 	"github.com/ChrisMakrutzki/pal/internal/prompt"
 	"github.com/ChrisMakrutzki/pal/mascot"
 )
 
-// usage is the CLI's help; the hosts --host takes are the registered apps.
-func usage() string {
-	return strings.ReplaceAll(usageText, "{hosts}", strings.Join(host.Names(), ", "))
-}
+func usage() string { return usageText }
 
 const usageText = `usage:
   pal <command…> [args] [flags]     run a command (pal list shows them)
@@ -47,16 +42,9 @@ const usageText = `usage:
 
 flags:
   -C dir        the directory to work in (default: the current one)
-  --host h      {hosts}, or auto (detected; the default, none in a plain terminal); several,
-                comma-separated, are tried in order: auto,<app> is the detected app, else that one
   -h, --help    this, or with a command its usage
-  --on m        run the command on machine m (Rex: a rex hosts label; herdr app: an hc machine) with the pal
-                there, and print what it prints
-  --session id  the app's session whose tabs run configurations use (default: the one pal runs in); an app
-                without sessions refuses it
   --json        print the result as JSON; never prompts, captures step output
   --dry-run     print the steps the command would run and, where it can tell, what they would do; change nothing
-  --detach      without an app, start run configurations in the background (default when not at a terminal)
   --popup       for a key binding's popup, which closes when pal exits: keep errors and listings on screen
   --prefill s   open the prompt with s already typed, e.g. "space new " or "go "
 
@@ -76,29 +64,7 @@ func dispatch(args []string) int {
 	if err != nil {
 		return fail(g, err)
 	}
-	if g.On != "" {
-		return pause(g, on(g, os.Args[1:]))
-	}
 	return pause(g, run(g, args, true))
-}
-
-// on runs pal with words (pal's options among them) on the machine --on names, through the terminal app, and
-// passes on what it prints and its exit status.
-func on(g pal.Globals, words []string) int {
-	h, err := host.DetectOrNone(g.Host, host.Options{Session: g.Session})
-	if err != nil {
-		return fail(g, &pal.UsageError{Msg: err.Error()})
-	}
-	r, err := host.RunOn(h, g.On, append([]string{"pal"}, pal.Forward(words)...))
-	if err != nil {
-		return fail(g, err)
-	}
-	os.Stdout.Write(r.Stdout)
-	os.Stderr.Write(r.Stderr)
-	if r.Code == 127 && len(r.Stdout) == 0 {
-		fmt.Fprintf(os.Stderr, "pal: is pal installed on %s, on its login shell's PATH?\n", g.On)
-	}
-	return r.Code
 }
 
 // run does what args say with the options g: pal's own subcommands, a command, or with none (and mayPrompt) the
@@ -114,9 +80,9 @@ func run(g pal.Globals, args []string, mayPrompt bool) int {
 	if len(args) == 1 && args[0] == "--version" {
 		return printVersion(g)
 	}
-	h, err := host.DetectOrNone(g.Host, host.Options{Session: g.Session})
-	if err != nil {
-		return fail(g, &pal.UsageError{Msg: err.Error()})
+	var h host.App
+	if rex.Here() {
+		h = rex.New()
 	}
 	if g.Dir == "" {
 		g.Dir, _ = os.Getwd()
@@ -124,7 +90,7 @@ func run(g pal.Globals, args []string, mayPrompt bool) int {
 	g.Dir = core.ExpandHome(g.Dir) // typed at the prompt, no shell has read it
 	c := pal.NewCtx(h, g.Dir)
 	c.Capture = g.JSON
-	c.Interactive = !g.JSON && !g.Detach && isTerminal(os.Stdin) && isTerminal(os.Stdout)
+	c.Interactive = !g.JSON && isTerminal(os.Stdin) && isTerminal(os.Stdout)
 	reg := pal.Load(c)
 
 	if len(args) == 0 {
@@ -147,9 +113,6 @@ func run(g pal.Globals, args []string, mayPrompt bool) int {
 		typed, rest, err := pal.SplitGlobals(words) // the line takes pal's options too: --dry-run, --json, -C …
 		if err != nil {
 			return fail(g, err)
-		}
-		if typed.On != "" {
-			return on(g.Over(typed), words)
 		}
 		return run(g.Over(typed), rest, false)
 	}
@@ -201,21 +164,10 @@ func runCommand(g pal.Globals, c *pal.Ctx, reg *pal.Registry, args []string) int
 		c.Progress = func(s string) { fmt.Fprintln(os.Stderr, "  ·", s) }
 	}
 	reports, err := pal.Run(c, cmd, v, rep)
-	cd := c.CD
-	if cd != "" {
-		if f := os.Getenv("PAL_CD_FILE"); f != "" {
-			_ = os.WriteFile(f, []byte(cd), 0o644)
-		} else if !g.JSON {
-			fmt.Fprintln(os.Stderr, "→ cd", core.ShellQuote(cd))
-		}
-	}
 	if g.JSON {
 		out := map[string]any{"ok": err == nil, "command": cmd.Name, "steps": reports}
 		if n := len(reports); n > 0 && reports[n-1].Result != nil {
 			out["result"] = reports[n-1].Result // the last step's, which is the command's
-		}
-		if cd != "" {
-			out["cd"] = cd
 		}
 		if err != nil {
 			out["error"] = err.Error()

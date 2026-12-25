@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/ChrisMakrutzki/pal/core"
-	"github.com/ChrisMakrutzki/pal/host"
 	"github.com/ChrisMakrutzki/pal/internal/review"
 )
 
@@ -150,9 +149,9 @@ func (r ShowResult) MarshalJSON() ([]byte, error) {
 	return json.Marshal(r.Result)
 }
 
-// runsHere reports whether the viewer runs in this terminal: --here, or a person at a plain terminal.
+// runsHere reports whether the viewer runs in this terminal: --here, or a person at a terminal outside Rex.
 func runsHere(c *Ctx, s *Step) bool {
-	return s.Bool("here") || (!host.IsApp(c.Host) && c.Interactive)
+	return s.Bool("here") || (c.Host == nil && c.Interactive)
 }
 
 // asViewer runs a show step. In the viewer of a review someone waits for (--here --result), it claims the result
@@ -202,10 +201,10 @@ func show(c *Ctx, s *Step, label string, words []string, view func() (review.Res
 		return ShowResult{Result: res}, err
 	}
 
-	beside, err := host.BesideFor(c.Host)
-	if err != nil {
-		return ShowResult{}, fmt.Errorf("%v: run it at a terminal", err)
+	if c.Host == nil {
+		return ShowResult{}, fmt.Errorf("needs Rex: run it in a Rex terminal, or pass --here at a terminal")
 	}
+	beside := c.Host.Beside()
 	self, err := os.Executable()
 	if err != nil {
 		return ShowResult{}, err
@@ -226,7 +225,7 @@ func show(c *Ctx, s *Step, label string, words []string, view func() (review.Res
 		return ShowResult{}, err
 	}
 	if !wait {
-		return ShowResult{Shown: c.Host.Name() + " (" + label + ")"}, nil
+		return ShowResult{Shown: "rex (" + label + ")"}, nil
 	}
 	c.progress("waiting for the review of " + strings.TrimPrefix(label, "doc: "))
 	res, err := w.await(timeout)

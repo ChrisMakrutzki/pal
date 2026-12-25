@@ -1,14 +1,4 @@
-# pal in zsh (source this file from ~/.zshrc): without a terminal app, commands that open or remove a worktree
-# change this shell's directory, which a program can't do itself; pal writes the directory to $PAL_CD_FILE.
-pal() {
-  local f s
-  f=$(mktemp -t pal-cd) || return
-  PAL_CD_FILE=$f command pal "$@"
-  s=$?
-  [[ -s $f ]] && cd -- "$(<$f)"
-  rm -f -- "$f"
-  return $s
-}
+# pal tab completion in zsh (source this file from ~/.zshrc).
 
 # Tab completion from `pal complete --zsh`: command words, then each argument's values and the command's options;
 # a first line @dirs asks for folders (space open).
@@ -17,8 +7,7 @@ _pal() {
   local -a specs
   case ${words[CURRENT-1]} in
     -C) _directories; return ;;
-    --host) compadd rex herdr-app none; return ;;
-    --session|--prefill) return 1 ;;
+    --prefill) return 1 ;;
   esac
   specs=("${(@f)$(command pal complete --zsh ${(Q)words[2,CURRENT-1]} 2>/dev/null)}")
   specs=(${specs:#})

@@ -2,32 +2,29 @@ package rex
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/ChrisMakrutzki/pal/host"
 	"github.com/ChrisMakrutzki/pal/host/internal/kit"
 )
 
 func TestSession(t *testing.T) {
-	t.Setenv("REX_SESSION", "env")
-	if r, ok := host.TerminalsFor(New(host.Options{Session: "s1"}), false).(Terminals); !ok || r.Session != "s1" {
-		t.Errorf("--session: %#v", r)
+	t.Setenv("PAL_REX_BLOCK", "")
+	t.Setenv("REX_BLOCK", "b1")
+	t.Setenv("REX_SESSION", "")
+	if r := New().Terminals().(Terminals); r.Session != "b1" {
+		t.Errorf("$REX_BLOCK: %#v", r)
 	}
-	if r := host.TerminalsFor(New(host.Options{}), false).(Terminals); r.Session != "env" {
+	t.Setenv("REX_SESSION", "env")
+	if r := New().Terminals().(Terminals); r.Session != "env" {
 		t.Errorf("$REX_SESSION: %#v", r)
 	}
-	if b, _ := host.BesideFor(New(host.Options{Session: "s1"})); b != (beside{"s1"}) {
+	if b := New().Beside(); b != (beside{"env"}) {
 		t.Errorf("beside: %#v", b)
 	}
-	if r := New(host.Options{}).(*Host).TerminalsIn("s2"); r != (Terminals{Session: "s2"}) {
+	if r := New().TerminalsIn("s2"); r != (Terminals{Session: "s2"}) {
 		t.Errorf("worktree's space: %#v", r)
-	}
-	if r := New(host.Options{Session: "s1"}).(*Host).TerminalsIn("s2"); r != (Terminals{Session: "s1"}) {
-		t.Errorf("--session over the worktree's space: %#v", r)
 	}
 }
 
@@ -140,67 +137,34 @@ func TestRunInTabIDTypesIntoTheWindowOfThatLabel(t *testing.T) {
 	}
 }
 
-func TestTabTerminal(t *testing.T) {
+// A block's status is what its foreground program reported to Rex; a record of a program that has exited is not.
+func TestReported(t *testing.T) {
 	_, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
-		if slices.Contains(cmd, "session.view") {
-			return `{"windows":[{"window_id":"w1","label":"shell","focused_block_id":"b1"},` +
-				`{"window_id":"w2","label":"claude","layers":[{"kind":"tiled","blocks":[{"block_id":"b2"}]}]}]}`, nil
-		}
-		return "", nil
+		return `{"records":[{"id":"build","state":"working","owner":{"pid":7,"name":"claude"}},` +
+			`{"state":"blocked","effective_app":"claude-code","updated_at":"2026-12-26T00:00:00Z","owner":{"pid":7,"name":"claude"}}]}`, nil
 	})
 	defer restore()
-	a := Terminals{Session: "s1"}
-	if id, err := a.TabTerminal("claude"); err != nil || id != "b2" {
-		t.Errorf("claude: %q %v", id, err)
+	if a, st, since := reported("s1", "b1", 7, "claude"); a != "claude" || st != "blocked" || since.IsZero() {
+		t.Errorf("claude: %q %q %v", a, st, since)
 	}
-	if id, err := a.TabTerminal("codex"); err != nil || id != "" {
-		t.Errorf("none: %q %v", id, err)
+	if _, st, _ := reported("s1", "b1", 8, "zsh"); st != "" {
+		t.Errorf("another owner: %q", st)
 	}
 }
 
-// Rex can tell only claude's status; another agent's is host.ErrNoStatus, not an agent missing.
-func TestStatusOfAnotherAgent(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // no claude session records
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	fg := `{"foreground":{"pid":4242,"name":"codex"}}`
+// A window label's session_id is the session's id, also when pal knows its session by a block.
+func TestSessionID(t *testing.T) {
 	_, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
-		if slices.Contains(cmd, "block.method") {
-			return fg, nil
+		if slices.Contains(cmd, "session.view") && slices.Contains(cmd, "block:b1") {
+			return `{"session_id":"session:s1"}`, nil
 		}
-		return "", nil
+		return "", errors.New("unexpected " + strings.Join(cmd, " "))
 	})
 	defer restore()
-	if _, err := (places{}).Status("s1 w1 b1"); !errors.Is(err, host.ErrNoStatus) || !strings.Contains(err.Error(), "codex runs in s1 w1 b1") {
-		t.Errorf("codex: %v", err)
+	if id, err := sessionID("block:b1"); err != nil || id != "session:s1" {
+		t.Errorf("block: %q %v", id, err)
 	}
-	fg = `{"foreground":{"pid":4243,"name":"zsh"}}`
-	if _, err := (places{}).Status("s1 w1 b1"); err == nil || errors.Is(err, host.ErrNoStatus) {
-		t.Errorf("shell: %v", err)
-	}
-}
-
-func TestStatusOfAStartingClaude(t *testing.T) {
-	home := t.TempDir() // no session record yet
-	t.Setenv("HOME", home)
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	_, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
-		if slices.Contains(cmd, "block.method") {
-			return `{"foreground":{"pid":4244,"name":"claude"}}`, nil
-		}
-		return "", nil
-	})
-	defer restore()
-	if _, err := (places{}).Status("s1 w1 b1"); err == nil || errors.Is(err, host.ErrNoStatus) || !strings.Contains(err.Error(), "claude in s1 w1 b1 is starting") {
-		t.Errorf("starting: %v", err)
-	}
-	dir := filepath.Join(home, ".claude", "sessions")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "4244.json"), []byte(`{"status":"idle"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if st, err := (places{}).Status("s1 w1 b1"); err != nil || st != "idle" {
-		t.Errorf("up: %q %v", st, err)
+	if id, err := sessionID("session:s2"); err != nil || id != "session:s2" {
+		t.Errorf("session: %q %v", id, err)
 	}
 }
