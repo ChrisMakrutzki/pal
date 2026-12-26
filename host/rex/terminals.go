@@ -53,7 +53,7 @@ func rexWrite(session, block, data string) error {
 // ends; on an exit other than 0 or an interrupt it stays open, showing why, until Enter.
 func (t Terminals) RunInTab(label, dir, command string, closeOnExit bool) error {
 	if t.Session == "" {
-		return fmt.Errorf("no Rex session to run in (REX_SESSION or --session)")
+		return fmt.Errorf("no Rex session to run in: run pal in a Rex terminal")
 	}
 	if !closeOnExit {
 		_, err := t.RunInTabID(label, dir, command)
@@ -85,7 +85,7 @@ func (t Terminals) RunInTab(label, dir, command string, closeOnExit bool) error 
 // to: its place id.
 func (t Terminals) RunInTabID(label, dir, command string) (string, error) {
 	if t.Session == "" {
-		return "", fmt.Errorf("no Rex session to run in (REX_SESSION or --session)")
+		return "", fmt.Errorf("no Rex session to run in: run pal in a Rex terminal")
 	}
 	_, block, err := t.window(label)
 	if err != nil {
@@ -108,21 +108,31 @@ func (t Terminals) Relabel(label, shown string) error {
 	if err != nil || win == "" {
 		return kit.NoTab(label, err)
 	}
+	id, err := sessionID(t.Session)
+	if err != nil {
+		return err
+	}
 	return rexAPI(nil, t.Session, "session.set_window_label", map[string]any{
-		"session_id": t.Session, "window_id": win, "label": shown,
+		"session_id": id, "window_id": win, "label": shown,
 	})
 }
 
-// TabTerminal is the block (its place id) of the window labelled label, "" when there is none. A window just made
-// may take a moment to show up.
-func (t Terminals) TabTerminal(label string) (string, error) {
-	for i := 0; ; i++ {
-		_, block, err := t.window(label)
-		if err != nil || block != "" || i == 10 {
-			return block, err
-		}
-		time.Sleep(200 * time.Millisecond)
+// sessionID is the id ("session:…") of the session s names: s itself, or for a block id the session holding the
+// block. -s takes either, but a method's session_id argument only the former.
+func sessionID(s string) (string, error) {
+	if !strings.HasPrefix(s, "block:") {
+		return s, nil
 	}
+	var v struct {
+		ID string `json:"session_id"`
+	}
+	if err := rexAPI(&v, s, "session.view", map[string]any{}); err != nil {
+		return "", err
+	}
+	if v.ID == "" {
+		return "", fmt.Errorf("no Rex session holds %s", s)
+	}
+	return v.ID, nil
 }
 
 // window is the window labelled label (see run.IsTab) and the block to type into, empty when there is none.
@@ -254,7 +264,7 @@ func (t Terminals) Interrupt(terminal string) error {
 // Read is the text of the tab labelled label: screen and history, its last lines at most.
 func (t Terminals) Read(label, dir string, lines int) (string, error) {
 	if t.Session == "" {
-		return "", fmt.Errorf("no Rex session to read from (REX_SESSION or --session)")
+		return "", fmt.Errorf("no Rex session to read from: run pal in a Rex terminal")
 	}
 	_, block, err := t.window(label)
 	if err != nil || block == "" {

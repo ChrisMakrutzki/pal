@@ -22,7 +22,7 @@ type Status struct {
 	Behind   int        `json:"behind"`           // commits on Base not on the branch
 	PR       *PRStatus  `json:"pr,omitempty"`     // the branch's PR, when it has one
 	Runs     []RunState `json:"runs,omitempty"`   // run configurations running from this worktree
-	Errors   []string   `json:"errors,omitempty"` // parts that couldn't be found out (GitHub, the app, the run configurations)
+	Errors   []string   `json:"errors,omitempty"` // parts that couldn't be found out (GitHub, the run configurations)
 }
 
 // PRStatus is a PR as status shows it.
@@ -74,7 +74,7 @@ func (r Status) Text() string {
 	})
 }
 
-// GetStatus finds out the worktree's status; GitHub and the app are asked at the same time, and a part that fails
+// GetStatus finds out the worktree's status; git, GitHub and the run configurations are asked at the same time, and a part that fails
 // is left out and named in Errors.
 func GetStatus(c *Ctx) (Status, error) {
 	st := Status{Worktree: c.Worktree, Branch: c.Vars["BRANCH"]}

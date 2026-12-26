@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ChrisMakrutzki/pal/core"
+	"github.com/ChrisMakrutzki/pal/host"
 )
 
 // A config table pal no longer reads warns in the registry and, once per run, on stderr when a step that would have
@@ -29,19 +30,22 @@ func TestLegacyTableWarning(t *testing.T) {
 
 	f := &appFake{}
 	c := NewCtx(f, main)
+	start := func(c *Ctx) error {
+		_, err := runStart(c, &Step{vals: Values{Named: map[string]string{"config": "web"}}})
+		return err
+	}
 	var out, errb bytes.Buffer
 	c.Out, c.Err = &out, &errb
 	if w := Load(c).Warnings; !slices.Contains(w, text) {
 		t.Errorf("Warnings %q, want %q", w, text)
 	}
 	for range 2 {
-		if _, err := agentStart(c, &Step{vals: Values{Named: map[string]string{"agent": "claude --model X"}}}); err != nil {
+		if err := start(c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := core.ShellJoin([]string{"claude", "--model", "X"})
-	if len(f.typed) != 2 || f.typed[0] != want || f.typed[1] != want || strings.Contains(f.typed[0], "container") {
-		t.Errorf("typed %q, want %q twice", f.typed, want)
+	if len(f.typed) != 2 || !strings.HasSuffix(f.typed[0], "npm start") || strings.Contains(f.typed[0], "container") {
+		t.Errorf("typed %q, want npm start twice", f.typed)
 	}
 	if got := errb.String(); got != "warning: "+text+"\n" {
 		t.Errorf("stderr %q, want the warning once", got)
@@ -54,10 +58,25 @@ func TestLegacyTableWarning(t *testing.T) {
 	c = NewCtx(f, main)
 	errb.Reset()
 	c.Out, c.Err = &out, &errb
-	if _, err := agentStart(c, &Step{vals: Values{Named: map[string]string{"agent": "claude"}}}); err != nil || errb.Len() != 0 {
+	if err := start(c); err != nil || errb.Len() != 0 {
 		t.Errorf("without the table: stderr %q, %v", errb.String(), err)
 	}
 	if w := Load(c).Warnings; slices.ContainsFunc(w, func(s string) bool { return strings.Contains(s, "no longer supported") }) {
 		t.Errorf("without the table: Warnings %q", w)
 	}
 }
+
+// appFake is Rex with one session whose run tabs record what they were given to run.
+type appFake struct {
+	host.App
+	typed []string
+}
+
+func (f *appFake) Terminals() host.Terminals { return f }
+func (f *appFake) RunInTab(label, dir, command string, closeOnExit bool) error {
+	f.typed = append(f.typed, command)
+	return nil
+}
+func (f *appFake) Roots() (map[int]string, error)                    { return map[int]string{}, nil }
+func (f *appFake) Interrupt(string) error                            { return nil }
+func (f *appFake) Read(label, dir string, lines int) (string, error) { return "", nil }

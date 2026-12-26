@@ -2,7 +2,7 @@
 // .pal/config.toml (see core.Config).
 //
 // A configuration runs in its own tab, "run: <name>", in the space it is started from; starting it again reuses the
-// tab. The tab shows its port once known, "run: <name> :<port>", where the app can rename tabs (Relabeler); finding the
+// tab. The tab shows its port once known, "run: <name> :<port>" (Relabeler); finding the
 // tab by its label ignores that suffix. Its port, when it has one, is freed first. Port is fixed and shared by all worktrees; port_file, relative to the
 // worktree, holds the port the command picked for itself instead, so each worktree runs its own server.
 package run
@@ -295,9 +295,9 @@ func Logs(t Terminals, c Config, dir string, lines int) (string, error) {
 }
 
 // StartAndWait starts c like Start, then waits until its output shows text, up to timeout. Only output that is new
-// since the start counts: a reused tab or an appended log still holds the last run's. A server that exits meanwhile
-// (its tab says "[exited N") fails the wait at once. The command itself, echoed where it is typed into a shell or
-// written to a log, doesn't count: every copy is cut out (a shell that starts late shows it twice: the terminal's
+// since the start counts: a reused tab still holds the last run's. A server that exits meanwhile
+// (its tab says "[exited N") fails the wait at once. The command itself, echoed where it is typed into a shell,
+// doesn't count: every copy is cut out (a shell that starts late shows it twice: the terminal's
 // echo of the typing, then its own prompt line), with the terminal's line wrapping undone.
 func StartAndWait(t Terminals, c Config, dir, text string, timeout time.Duration) error {
 	old, _ := t.Read(TabLabel(c), dir, 0)
@@ -337,9 +337,8 @@ func lastLines(s string, n int) string {
 }
 
 // WaitFor waits until c's output in worktree dir shows text, up to timeout, for a run started earlier. Only this
-// run's output counts: what follows the last echo of its command (a reused tab or an appended log still holds older
-// runs'), or all of a tab that is the run's own program. A tab that says "[exited N" since fails it at once, and so
-// does a run without a tab or log.
+// run's output counts: what follows the last echo of its command (a reused tab still holds older runs'), or all of a tab that is the run's own program. A tab that says "[exited N" since fails it at once, and so
+// does a run without a tab.
 func WaitFor(t Terminals, c Config, dir, text string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {

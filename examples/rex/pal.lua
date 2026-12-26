@@ -49,7 +49,7 @@ local function pal_action(name, title, prefill)
       local cwd = focused_cwd(ctx)
       local argv = { "/usr/bin/env", "PAL_REX_BLOCK=" .. (ctx.block_id or ""),
         "/bin/sh", "-c", 'exec "$HOME/.local/bin/pal" "$@"', "pal",
-        "--popup", "--host", "rex", "--session", ctx.session_id, "-C", cwd }
+        "--popup", "-C", cwd }
       if prefill then
         table.insert(argv, "--prefill")
         table.insert(argv, prefill)

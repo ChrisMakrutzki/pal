@@ -128,7 +128,6 @@ func init() {
 		"run": {List: runCandidates, Actions: []Action{
 			{Key: "ctrl+x", Name: "stop", Command: "run stop $value"}, {Key: "ctrl+l", Name: "logs", Command: "run logs $value"}}},
 		"port":  {List: func(c *Ctx, a Arg) ([]Candidate, error) { return portCandidates(c) }, Actions: []Action{{Key: "ctrl+x", Name: "stop", Command: "port stop $value"}}},
-		"agent": {List: func(c *Ctx, a Arg) ([]Candidate, error) { return agentCandidates(c) }},
 		"place": {List: func(c *Ctx, a Arg) ([]Candidate, error) { return places(c) }},
 		"agentcli": {List: func(c *Ctx, a Arg) ([]Candidate, error) { // the agents pal can start that are installed
 			var out []Candidate
@@ -179,6 +178,9 @@ func Browses(a Arg, typed string) bool {
 
 // open reports whether a space shows path.
 func (c *Ctx) open(path string) bool {
+	if c.Host == nil {
+		return false
+	}
 	id, err := c.Host.Find(path)
 	return err == nil && id != ""
 }

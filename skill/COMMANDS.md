@@ -27,7 +27,7 @@ port = 4200                     # fixed, shared by all worktrees; or:
 
 ## Run configurations
 
-A run configuration runs in a `run: <name>` tab of the current space; its port is freed first, also when another worktree's server holds it. One with a port is a server: in Rex and the herdr app its tab closes when it stops, or stays with the exit code until Enter when it fails. Without an app it runs detached with a log.
+A run configuration runs in a `run: <name>` tab of the current space; its port is freed first, also when another worktree's server holds it. One with a port is a server: its tab closes when it stops, or stays with the exit code until Enter when it fails.
 
 ```sh
 pal run list --json                # names, commands, ports, whether each is running
@@ -59,19 +59,19 @@ description = "the PR to review"
 
 ### Requirements
 
-`requires` lists what the command needs from where it runs: `repo` (a git repository), `github` (its origin is on GitHub), `run` (the project has `[[run]]`), `app` (Rex or the herdr app). Elsewhere the command is hidden from `pal list` and the prompt, and running it is a usage error naming what is missing.
+`requires` lists what the command needs from where it runs: `repo` (a git repository), `github` (its origin is on GitHub), `run` (the project has `[[run]]`), `rex` (pal runs in Rex; steps that act in Rex fail outside it anyway). Elsewhere the command is hidden from `pal list` and the prompt, and running it is a usage error naming what is missing.
 
 `confirm = true` makes the prompt show the command's steps and wait for a second enter before running it, for commands that remove or stop something (the built-in `space remove`, `space cleanup` and `port stop` have it). The CLI runs it at once.
 
 ### Arguments
 
-Positional in order, unless `flag = true` (`--name value`; pal's own `--host`, `--session`, `--json`, `--dry-run`, `--detach`, `--popup` and `--help` are taken); `bool = true` on a flag makes a switch whose value is `true` or `false`. `optional = true` or a `default` (may use `$WORKTREE` and the other context variables) makes one optional; required ones come first. `repeat = true` on a flag that takes a value lets it be given more than once; the values reach a step joined by newlines. `rest = true` on the last positional one makes it text that takes the words after it too, so a message needs no quotes (`agent send <agent> <text…>`).
+Positional in order, unless `flag = true` (`--name value`; pal's own `--json`, `--dry-run`, `--popup`, `--prefill` and `--help` are taken); `bool = true` on a flag makes a switch whose value is `true` or `false`. `optional = true` or a `default` (may use `$WORKTREE` and the other context variables) makes one optional; required ones come first. `repeat = true` on a flag that takes a value lets it be given more than once; the values reach a step joined by newlines. `rest = true` on the last positional one makes it text that takes the words after it too, so a message needs no quotes (`run wait <config> <text…>`).
 
-Values come from `complete`: `target` (pr:N, issue:N, branches: what `space new` takes), `pr`, `issue`, `branch`, `worktree` (this project's), `checkout` (any project's worktrees and main checkouts), `dir` (folders, browsed as typed), `folder` (a checkout, or any folder once a path is typed: what `space open` takes), `project`, `run`, `port`, `agent`, `place`, or `enum` with `options = [...]`. `options_command` is a shell command printing `value<TAB>detail` lines and works with any of them.
+Values come from `complete`: `target` (pr:N, issue:N, branches: what `space new` takes), `pr`, `issue`, `branch`, `worktree` (this project's), `checkout` (any project's worktrees and main checkouts), `dir` (folders, browsed as typed), `folder` (a checkout, or any folder once a path is typed: what `space open` takes), `project`, `run`, `port`, `place`, or `enum` with `options = [...]`. `options_command` is a shell command printing `value<TAB>detail` lines and works with any of them.
 
 ### Steps
 
-`pal list --steps` lists the built-in steps and their usage; an option a step doesn't have is a warning when the file is read. In a step's words, `$name`, `${name}` and `$1`… are the arguments, plus the context: `$DIR`, `$WORKTREE`, `$MAIN`, `$HOST`, `$BRANCH`, `$PORT` (the worktree's first run configuration's port, from `port` or `port_file`), `$ISSUES_REPO`, and `$PR` (the branch's PR number, asked of GitHub only when a step uses it). As in sh, `${name:-word}` is word when name is empty, `${name:+word}` word when it is set, and `${name:?message}` stops the command with message when it is empty, e.g. `open.url "https://localhost:${PORT:?no dev server port yet}"`; inside a step, single quotes keep `$` literal and double quotes group words and expand. (On a command line the shell or the prompt has already done the quoting, so values arrive as typed.)
+`pal list --steps` lists the built-in steps and their usage; an option a step doesn't have is a warning when the file is read. In a step's words, `$name`, `${name}` and `$1`… are the arguments, plus the context: `$DIR`, `$WORKTREE`, `$MAIN`, `$BRANCH`, `$PORT` (the worktree's first run configuration's port, from `port` or `port_file`), `$ISSUES_REPO`, and `$PR` (the branch's PR number, asked of GitHub only when a step uses it). As in sh, `${name:-word}` is word when name is empty, `${name:+word}` word when it is set, and `${name:?message}` stops the command with message when it is empty, e.g. `space.close "${SPACE:?no space opened}"`; inside a step, single quotes keep `$` literal and double quotes group words and expand. (On a command line the shell or the prompt has already done the quoting, so values arrive as typed.)
 
 `sh <script>` and `set <NAME> <script>` take the rest of the line as a shell script, run in the worktree: the shell expands it, with every variable in its environment (and `$PAL_MAIN`, the main checkout), the positional arguments as `$1`…. `set` keeps the script's output in `$NAME` for later steps; `space.open` sets `$SPACE` and `$SPACE_BRANCH`.
 

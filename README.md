@@ -6,7 +6,7 @@
   pal
 </h1>
 
-A CLI and prompt for running coding agents in parallel, each on its own branch.
+A CLI and prompt for [Rex](https://www.superlogical.com) that runs coding agents in parallel, each on its own branch.
 
 [![CI](https://github.com/ChrisMakrutzki/pal/actions/workflows/ci.yml/badge.svg)](https://github.com/ChrisMakrutzki/pal/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ChrisMakrutzki/pal)](https://github.com/ChrisMakrutzki/pal/releases)
@@ -17,9 +17,9 @@ A CLI and prompt for running coding agents in parallel, each on its own branch.
 
 ## Why
 
-Coding agents are good enough now that I run several at a time: one fixes an issue, another reviews a PR, a third writes a plan. Each one needs its own branch and worktree, a terminal to run in, often a dev server, and a way for me to review what it did. Setting that up by hand every time is a lot of small steps, and cleaning up afterwards is more of them.
+Coding agents are good enough now that I run several at a time. One fixes an issue while another reviews a PR and a third writes a plan. Each of them needs its own branch and worktree, a terminal to run in and often a dev server, and I need a way to review what it did. Setting that up by hand is a lot of small steps every time, and cleaning up afterwards is more of them.
 
-pal does those steps for me. It's opinionated: worktrees come from [worktrunk](https://github.com/max-sixty/worktrunk), PRs and issues from GitHub, and the agents are [Claude Code](https://claude.com/claude-code), [Codex](https://github.com/openai/codex) or [pi](https://github.com/badlogic/pi-mono), whichever you have installed. It runs in [Rex](https://www.superlogical.com) and the [herdr app](https://herdr.dev/), and in a plain terminal with fewer features.
+pal does those steps for me. It's opinionated about the tools. Worktrees come from [worktrunk](https://github.com/max-sixty/worktrunk), PRs and issues come from GitHub, and the agents are [Claude Code](https://claude.com/claude-code), [Codex](https://github.com/openai/codex) or [pi](https://github.com/badlogic/pi-mono), whichever you have installed. pal runs in [Rex](https://www.superlogical.com) and does only what Rex can't do by itself. Reading a terminal, typing into it and messaging agents are the `rex` CLI's job.
 
 | Task | With pal | By hand |
 |---|---|---|
@@ -30,17 +30,17 @@ pal does those steps for me. It's opinionated: worktrees come from [worktrunk](h
 
 ## How I use it
 
-1. I press Hyper+A, my shortcut for the pal prompt, over any terminal and type `space new issue:42 --task "Fix the login timeout"`. pal names a branch after the issue (`fix/login-timeout-#42`), makes the worktree, opens a space for it (a session in Rex, a space in the herdr app) and starts the agent there with my task.
+1. I press Hyper+A, my shortcut for the pal prompt, over any terminal and type `space new issue:42 --task "Fix the login timeout"`. pal names a branch after the issue (`fix/login-timeout-#42`), makes the worktree, opens a space for it (a Rex session) and starts the agent there with my task.
 2. The agent writes a plan and shows it to me with `pal doc show`, and I [review it](#reviewing-an-agents-work) in a pane beside the terminal.
-3. It builds, starts the dev server with `pal run start`, and shows me its change with `pal diff show` for the same review.
-4. Meanwhile `pal go` jumps to whichever agent needs me, and `pal status` shows where a branch stands: changes, commits, the PR's checks and review.
+3. It builds, starts the dev server with `pal run start`, and shows me its change with `pal diff show`, which I review the same way.
+4. Meanwhile `pal go` jumps to whichever agent needs me, and `pal status` shows where a branch stands, with its changes, its commits and the PR's checks and review.
 5. Once the PRs are merged, `pal space cleanup` removes the worktrees, their spaces and their branches, and says why it kept the rest.
 
 Run `pal` with no arguments for the prompt. It completes commands, PRs, issues, branches and worktrees as you type.
 
 ## Reviewing an agent's work
 
-An agent can show you its work at two points: the plan before it builds, and the change once it's done. `pal doc show plan.md` renders a Markdown file in a pane beside the terminal, and `pal diff show` does the same for the worktree's changes, a commit or the whole branch. With `--wait`, the agent waits while you comment on lines. Then you approve with `a`, or send the comments back with `s` to ask for changes. The agent gets your verdict and each comment with its file and line.
+An agent can show you its work twice, first the plan before it builds and then the change once it's done. `pal doc show plan.md` renders a Markdown file in a pane beside the terminal, and `pal diff show` does the same for the worktree's changes, a commit or the whole branch. With `--wait`, the agent waits while you comment on lines. When you're done, you approve with `a`, or send the comments back with `s` to ask for changes. The agent gets your verdict and each comment with its file and line.
 
 ![Claude Code waiting while its plan is open in pal doc show, with a comment on one line](docs/pal-doc.png)
 
@@ -54,9 +54,9 @@ With Go 1.27.3 or later:
 go install github.com/ChrisMakrutzki/pal/cmd/pal@latest
 ```
 
-or download a binary from the [releases](https://github.com/ChrisMakrutzki/pal/releases).
+Or download a binary from the [releases](https://github.com/ChrisMakrutzki/pal/releases).
 
-In zsh, source `pal.zsh` from your `~/.zshrc`. It adds tab completion and a `pal` function that changes the shell's directory when a command opens or removes a worktree, which a program can't do for its parent shell. The release archives include `pal.zsh`; with `go install`, download it from the repo:
+In zsh, source `pal.zsh` from your `~/.zshrc` for tab completion. The release archives include `pal.zsh`. If you installed with `go install`, download it from the repo:
 
 ```sh
 mkdir -p ~/.config/pal
@@ -69,27 +69,21 @@ Then install the [agent skill](#the-agent-skill) with `pal skill install`.
 ### Requirements
 
 - macOS or Linux, with git.
-- [worktrunk](https://github.com/max-sixty/worktrunk) (`wt`): pal makes and removes worktrees through it.
+- [worktrunk](https://github.com/max-sixty/worktrunk) (`wt`). pal makes and removes worktrees through it.
 - Your repositories' main checkouts in one folder, `~/projects` unless you set `PAL_PROJECTS`. pal looks there for projects to pick and for the checkout a PR or issue URL belongs to.
-- Optional: the [GitHub CLI](https://cli.github.com) (`gh`) for PRs and issues.
-- Optional: `claude`, `codex` or `pi` for agents. pal offers only the ones it finds on PATH, and a `--task` without `--agent` goes to the first of them in that order. `--model` and `--allow-dir` are passed in each agent's own spelling.
-- Optional: [Rex](https://www.superlogical.com) or the [herdr app](https://herdr.dev/), for spaces, tabs and the floating prompt.
+- Optionally, the [GitHub CLI](https://cli.github.com) (`gh`) for PRs and issues.
+- Optionally, `claude`, `codex` or `pi` for agents. pal offers only the ones it finds on PATH, and a `--task` without `--agent` goes to the first of them in that order. `--model` and `--allow-dir` are passed on in each agent's own spelling.
+- [Rex](https://www.superlogical.com), for spaces, tabs and the floating prompt. Outside Rex, commands that act in Rex (spaces, run tabs, `go`, `port stop`, `claude restart`) say they need it. The rest works, and the viewers open in the terminal itself.
 
-## Terminal apps
+## Rex
 
-pal detects the app it runs in and acts there. `--host rex`, `--host herdr-app` or `--host none` overrides the detection.
+A space is a Rex session, a run configuration runs in a `run: <name>` tab of the space, and an agent starts in the space's first tab. `pal go` lists Rex's terminals and puts the agents that need you first. An agent's status is what it reports to Rex, and otherwise comes from Claude Code's own session record.
 
-| | A space is | Run configurations run in | Agents |
-|---|---|---|---|
-| Rex | a session | a `run: <name>` tab of the space | started in a tab |
-| herdr app | a space | a `run: <name>` tab of the space | started in a tab |
-| plain terminal | the worktree's directory (`cd` into it) | the background, with a log under `~/.local/state/pal/logs/` | not started |
-
-In both apps, `pal agent` lists, reads and messages the agents. In Rex, `pal agent wait` only works for Claude Code; Rex can't tell when Codex or pi is working.
+Reading and typing into terminals, including ones on other machines (`rex -S HOST`), is something Rex does by itself, so agents use the `rex` CLI for it.
 
 ![The pal prompt in a Rex popup over Claude Code and a diff, suggesting branches for space new](docs/pal-rex.png)
 
-To open the prompt with a key, see [`examples/rex/pal.lua`](examples/rex/pal.lua) for Rex and the mod in [`examples/herdr-app/mods/pal`](examples/herdr-app/mods/pal) for the herdr app. Both bind Hyper+A and show pal over the focused pane, in that pane's directory.
+To open the prompt with a key, see [`examples/rex/pal.lua`](examples/rex/pal.lua). It binds Hyper+A and shows pal over the focused pane, in that pane's directory.
 
 ## Commands
 
@@ -101,18 +95,16 @@ To open the prompt with a key, see [`examples/rex/pal.lua`](examples/rex/pal.lua
 | `run start`, `run stop`, `run logs`, `run wait`, `run list` | the project's run configurations (dev servers) |
 | `port list`, `port stop` | the dev servers running in any of the project's worktrees |
 | `status`, `branch update` | where a worktree stands; fetch and rebase it onto the default branch |
-| `agent start`, `agent list`, `agent send`, `agent read`, `agent wait`, `go` | start, list (filtered by `--dir`, `--label`), message and wait on agents (the first of several); `go` jumps to the one that needs you |
+| `go` | jump to a terminal, with agents that need you listed first |
 | `diff show`, `doc show` | a diff or a Markdown file beside the terminal, where you can comment on lines and approve |
 | `claude update`, `claude restart` | upgrade Claude Code and restart the idle agents that run an older version |
-| `open github`, `open pr`, `open issue`, `open finder` | open a worktree or its PR in GitHub or Finder (Finder: macOS only) |
-| `host` | the terminal app pal runs in (`rex`, `herdr-app` or `none`) and its session |
 | `skill install`, `skill show` | install the [agent skill](#the-agent-skill), or print it |
 
-Every command takes `--json` for scripts and agents and `--dry-run` to print its steps without running them. `--on <machine>` runs it on another of your machines, through the terminal app (Rex: a `rex hosts` label, the herdr app: an `hc` machine), with the pal installed there. Exit status is 0 when it worked, 1 when a step failed and 2 for a usage error.
+Every command takes `--json` for scripts and agents and `--dry-run` to print its steps without running them. Exit status is 0 when it worked, 1 when a step failed and 2 for a usage error.
 
 ## Configuration
 
-A project's config is an untracked `.pal/config.toml` in its main checkout. Worktrees that pal makes link to it; a worktree with an untracked `.pal` of its own uses that one instead; one the branch commits is ignored.
+A project's config is an untracked `.pal/config.toml` in its main checkout. Worktrees that pal makes link to it. A worktree with an untracked `.pal` of its own uses that one instead, and a `.pal/config.toml` that the branch commits is ignored.
 
 ```toml
 [[run]]
@@ -130,27 +122,27 @@ description = "deploy this branch to a preview environment"
 steps = ['sh ./scripts/deploy-preview.sh "$WORKTREE"']
 ```
 
-pal no longer reads a `[sandbox]` table and warns when a config still has one: spaces, agents, run configurations and tab commands run on the host. Containers left from it are the `pal-*` ones in `container ls -a`; remove each with `container rm <name>`, and their state with `rm -rf ~/.local/state/pal/sandboxes`.
+pal no longer reads a `[sandbox]` table and warns when a config still has one. Spaces, agents, run configurations and tab commands all run on the host. Any containers it left behind are the `pal-*` ones in `container ls -a`. Remove each with `container rm <name>`, and their state with `rm -rf ~/.local/state/pal/sandboxes`.
 
-Your own commands go in `~/.config/pal/commands/*.toml`, in the same `[[commands]]` format. A command is a list of steps: `pal list --steps` shows the built-in ones, `sh` runs a shell command and `open.app` opens a worktree in a macOS app, such as your IDE. [`examples/commands/review.toml`](examples/commands/review.toml) opens a PR in its own space with an agent reviewing it.
+Your own commands go in `~/.config/pal/commands/*.toml`, in the same `[[commands]]` format. A command is a list of steps, and `pal list --steps` shows the built-in ones. Of those, `sh` runs a shell command and `open.app` opens a worktree in a macOS app, such as your IDE. [`examples/commands/review.toml`](examples/commands/review.toml) opens a PR in its own space with an agent reviewing it.
 
 ## The agent skill
 
-pal carries a [Claude Code skill](skill/SKILL.md) that teaches an agent to use it: how to hand another agent a task in a new space, close spaces, run dev servers, and show you a plan or a diff to review. `pal skill install` writes it to `~/.claude/skills/pal` (or `$CLAUDE_CONFIG_DIR/skills/pal`), and running it again after an upgrade updates it. The skill is embedded in the binary, so it always matches the commands it describes.
+pal comes with a [Claude Code skill](skill/SKILL.md) that teaches an agent to use it. The skill covers handing another agent a task in a new space, closing spaces, running dev servers, and showing you a plan or a diff to review. `pal skill install` writes it to `~/.claude/skills/pal` (or `$CLAUDE_CONFIG_DIR/skills/pal`), and running it again after an upgrade updates it. The skill is embedded in the binary, so it always matches the commands it describes.
 
 ## How it works
 
-Built-in commands, your own and a project's are the same thing: a name, arguments and a list of steps such as `space.open` or `sh`. The built-ins are defined in Go (`internal/pal/builtin.go`), the others in TOML. A project command replaces a user command of the same name, which replaces a built-in.
+Built-in commands, your own commands and a project's all have the same shape, which is a name, arguments and a list of steps such as `space.open` or `sh`. The built-ins are defined in Go (`internal/pal/builtin.go`), the others in TOML. A project command replaces a user command of the same name, which replaces a built-in.
 
-Each terminal app is a package under `host/` that registers itself and says what it can do: spaces, tabs, agents, panes beside a terminal. Steps ask for a capability rather than an app. In a plain terminal a command just does less: a dev server runs in the background with a log, because there's no tab to put it in.
+`host/` holds what pal needs from Rex (spaces, tabs, terminals, a pane beside this one), and `host/rex` talks to Rex through the `rex` CLI. A step that acts in Rex says so, and fails outside it.
 
-Most calls to pal come from agents, so every command has `--json` output, `--dry-run`, and exit codes that tell a usage error from a failed step. A missing argument comes back with the values it can take, and the agent picks one.
+Most calls to pal come from agents. That's why every command has `--json` output, `--dry-run`, and exit codes that tell a usage error from a failed step. When an argument is missing, pal answers with the values it can take, and the agent picks one.
 
 The prompt and the review viewers are [Bubble Tea](https://github.com/charmbracelet/bubbletea) programs. They take their colours from the terminal's own palette, so they match your theme.
 
 ## Status
 
-I use pal every day on macOS, in Rex and the herdr app. CI runs the tests on macOS and Linux. It's a 0.x release, so commands may still change before 1.0.
+I use pal every day on macOS, in Rex. CI runs the tests on macOS and Linux. It's a 0.x release, so commands may still change before 1.0.
 
 ## Development
 
