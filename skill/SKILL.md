@@ -8,7 +8,7 @@ description: "Use `pal` in Rex for worktree spaces, dev servers and showing the 
 
 `pal` works in Rex: a space is a Rex session. It makes worktrees with worktrunk, opens or focuses their spaces, runs the project's and the user's commands, and shows the user plans and diffs to review. It starts `claude`, `codex` or `pi` in a new space, only those installed: `pal complete space new --agent --json` lists them, and a `--task` without `--agent` goes to the first. `--model <name>` and `--allow-dir <dir>` (repeatable: a folder outside the worktree) become that agent's own flags; pal refuses one the agent lacks (pi has no `--allow-dir`). Outside Rex, what acts in Rex (spaces, run tabs, `go`, `port stop`, `claude restart`, the viewers' pane beside this terminal) fails with `needs Rex`; the rest works.
 
-Everything Rex does by itself goes through the `rex` CLI, not pal: reading a terminal's output, typing into it, other machines (`rex -S HOST`). Starting another agent for a task without a worktree space, and messaging, reading or waiting on agents: the `rex-agents` skill.
+Everything Rex does by itself goes through the `rex` CLI, not pal: reading a terminal's output, typing into it, other machines (`rex -S HOST`).
 
 Branches:
 
