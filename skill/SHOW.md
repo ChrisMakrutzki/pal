@@ -1,6 +1,6 @@
 # Show the user a plan or a diff
 
-`pal doc show` and `pal diff show` open a viewer in a pane to the right of this terminal (the herdr app falls back to a new tab named `diff` or `doc: <file>` when it can't split). With `--wait` the user comments on lines there and closes it with a verdict, which is the command's result.
+`pal doc show` and `pal diff show` open a viewer in a Rex pane to the right of this terminal. With `--wait` the user comments on lines there and closes it with a verdict, which is the command's result.
 
 | Moment | Command |
 |---|---|

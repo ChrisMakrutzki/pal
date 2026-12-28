@@ -1,5 +1,5 @@
-// Package host opens, finds and closes spaces in the terminal app pal runs in. Each app is an adapter in its own
-// package that registers itself (see Register); this package holds what is the same for every app.
+// Package host is what pal needs from Rex: spaces, tabs, terminals to jump to and a pane beside this terminal. The
+// rex package implements it; the interfaces let tests use fakes.
 package host
 
 import (
@@ -70,9 +70,8 @@ type NotShownError struct{ Err error }
 func (e *NotShownError) Error() string { return "space not shown: " + e.Err.Error() }
 func (e *NotShownError) Unwrap() error { return e.Err }
 
-// Host is a terminal app's spaces. What else an app can do it offers as capabilities (see capabilities.go).
+// Host is the app's spaces (Rex sessions). App is the rest of what pal uses.
 type Host interface {
-	Name() string
 	// Find returns the id of the space showing dir, or "" when none does.
 	Find(dir string) (string, error)
 	// Focus shows the space.

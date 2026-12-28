@@ -2,6 +2,7 @@ package pal
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"sort"
 	"strings"
@@ -14,11 +15,10 @@ import (
 // places lists where `go` can jump: agents that need you first, then the places jumped to most recently, then the
 // rest in the app's order, and where you are last, so enter on the first row goes somewhere else.
 func places(c *Ctx) ([]Candidate, error) {
-	p, err := host.PlacesFor(c.Host)
-	if err != nil {
-		return nil, err
+	if c.Host == nil {
+		return nil, errNotRex
 	}
-	ps, err := p.Places()
+	ps, err := c.Host.Places().Places()
 	if err != nil {
 		return nil, err
 	}
@@ -88,6 +88,8 @@ func placeDetail(x host.Place) string {
 	return strings.Join(parts, "  ")
 }
 
+var errNotRex = errors.New("needs Rex: run it in a Rex terminal")
+
 func jumpsPath() string { return core.StatePath("pal", "jumps.json") }
 
 // loadJumps maps a place to when it was last jumped to (unix seconds).
@@ -113,11 +115,10 @@ func recordJump(id string) {
 }
 
 func goTo(c *Ctx, s *Step) (any, error) {
-	p, err := host.PlacesFor(c.Host)
-	if err != nil {
-		return nil, err
+	if c.Host == nil {
+		return nil, errNotRex
 	}
-	if err := p.Jump(s.Str("place")); err != nil {
+	if err := c.Host.Places().Jump(s.Str("place")); err != nil {
 		return nil, err
 	}
 	recordJump(s.Str("place"))

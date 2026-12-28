@@ -10,7 +10,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/ChrisMakrutzki/pal/host"
 	"github.com/ChrisMakrutzki/pal/internal/pal"
 )
 
@@ -22,7 +21,7 @@ func newModel(t *testing.T) *model {
 	reg.Add(pal.Command{Name: "deploy", Source: "project", Steps: []string{"sh true"},
 		Args: []pal.Arg{{Name: "env", Complete: "enum", Options: []string{"staging", "prod"}},
 			{Name: "force", Flag: true, Bool: true}}})
-	m := &model{c: pal.NewCtx(host.None{}, t.TempDir()), reg: reg, cache: map[string][]pal.Candidate{},
+	m := &model{c: pal.NewCtx(nil, t.TempDir()), reg: reg, cache: map[string][]pal.Candidate{},
 		loading: map[string]bool{}, errs: map[string]error{}, w: 100, h: 30}
 	m.update()
 	return m
@@ -339,6 +338,7 @@ func TestPrefillAndRowActions(t *testing.T) {
 	if m.chosen != "" || m.input != "space remove '/w/feat x'" || m.hint == "" {
 		t.Errorf("ctrl+d: chosen %q input %q hint %q", m.chosen, m.input, m.hint)
 	}
+	m.reg.Add(pal.Command{Name: "open pr", Steps: []string{"sh true"}, Args: []pal.Arg{{Name: "pr"}}})
 	m.rows = []row{{kind: "value", insert: "pr:1", of: "pr"}}
 	if acts := m.rowActions(); len(acts) != 1 || acts[0].Line("pr:1") != "open pr 1" {
 		t.Errorf("pr row: %+v", acts)
@@ -356,7 +356,7 @@ func TestPrefillLoadsOnInit(t *testing.T) {
 	reg := &pal.Registry{}
 	reg.Add(pal.Command{Name: "deploy", Steps: []string{"sh true"},
 		Args: []pal.Arg{{Name: "env", Complete: "enum", Options: []string{"staging", "prod"}}}})
-	m := &model{c: pal.NewCtx(host.None{}, t.TempDir()), reg: reg, cache: map[string][]pal.Candidate{},
+	m := &model{c: pal.NewCtx(nil, t.TempDir()), reg: reg, cache: map[string][]pal.Candidate{},
 		loading: map[string]bool{}, errs: map[string]error{}, input: "deploy ", w: 80, h: 20}
 	settle(m, m.Init())
 	if len(m.rows) != 2 || m.rows[0].insert != "staging" {
@@ -467,14 +467,14 @@ func TestCursorEditing(t *testing.T) {
 // --dry-run in the prompt's line runs a command with confirm at once, here: it changes nothing, and the prompt stays.
 func TestDryRunInPrompt(t *testing.T) {
 	m := newModel(t)
-	m.reg.Add(pal.Command{Name: "nuke", Confirm: true, Steps: []string{"open.url https://x"}})
+	m.reg.Add(pal.Command{Name: "nuke", Confirm: true, Steps: []string{"sh true"}})
 	typeText(m, "nuke --dry-run")
 	cmd := press(m, tea.KeyMsg{Type: tea.KeyEnter})
 	if m.chosen != "" || m.confirm != "" || m.out == nil || !m.out.running || m.input != "" {
 		t.Fatalf("chosen %q confirm %q out %+v", m.chosen, m.confirm, m.out)
 	}
 	finish(m, cmd)
-	if m.out.running || len(m.out.lines) != 1 || m.out.lines[0] != "▸ open.url https://x" {
+	if m.out.running || len(m.out.lines) != 1 || m.out.lines[0] != "▸ sh true" {
 		t.Errorf("out %+v", m.out)
 	}
 	typeText(m, "d") // typing goes back to the line
@@ -555,7 +555,7 @@ func TestRightAcceptsAndRestOfLine(t *testing.T) {
 		t.Errorf("right: %q", m.input)
 	}
 	m = newModel(t)
-	m.reg.Add(pal.Command{Name: "tell", Steps: []string{"open.url $text"}, Args: []pal.Arg{{Name: "who"}, {Name: "text", Rest: true}}})
+	m.reg.Add(pal.Command{Name: "tell", Steps: []string{`sh echo "$text"`}, Args: []pal.Arg{{Name: "who"}, {Name: "text", Rest: true}}})
 	typeText(m, "tell a1 look at the test")
 	press(m, tea.KeyMsg{Type: tea.KeyEnter})
 	if m.chosen != "tell a1 look at the test" {

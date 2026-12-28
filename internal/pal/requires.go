@@ -1,10 +1,7 @@
 package pal
 
 import (
-	"strings"
-
 	"github.com/ChrisMakrutzki/pal/core"
-	"github.com/ChrisMakrutzki/pal/host"
 )
 
 // A command's Requires names what it needs from where it runs; pal hides it elsewhere, and refuses to run it there
@@ -19,7 +16,7 @@ var requirements = map[string]struct {
 		cfgs, err := c.runs()
 		return err == nil && len(cfgs) > 0
 	}},
-	"app": {"a terminal app", func(c *Ctx) bool { return host.IsApp(c.Host) }},
+	"rex": {"Rex", func(c *Ctx) bool { return c.Host != nil }},
 }
 
 // unmet is what cmd needs that c lacks, "" when nothing. Each requirement is checked once per context.
@@ -32,9 +29,6 @@ func (c *Ctx) unmet(cmd Command) string {
 				c.has = map[string]bool{}
 			}
 			c.has[r] = met
-		}
-		if !met && r == "app" { // the apps are known once their packages have registered, after this table is made
-			return requirements[r].what + " (" + strings.Join(host.Apps(), ", ") + ")"
 		}
 		if !met {
 			return requirements[r].what

@@ -1,4 +1,4 @@
-// Package rex is pal's adapter for Rex: a session per space, windows for tabs, blocks for terminals.
+// Package rex is pal's Rex client: a session per space, windows for tabs, blocks for terminals.
 package rex
 
 import (
@@ -12,16 +12,13 @@ import (
 	"github.com/ChrisMakrutzki/pal/host/internal/kit"
 )
 
+var _ host.App = (*Host)(nil)
+
 const shellFlavor = "com.superlogical.terminal.shell"
 
-func init() {
-	host.Register(host.Adapter{
-		Name:     "rex",
-		Order:    10, // looked for before the herdr app
-		Here:     func() bool { return os.Getenv("REX_SESSION") != "" || os.Getenv("REX_SERVER") != "" },
-		New:      New,
-		Sessions: true,
-	})
+// Here reports whether pal runs inside Rex.
+func Here() bool {
+	return os.Getenv("REX_SESSION") != "" || os.Getenv("REX_BLOCK") != "" || os.Getenv("REX_SERVER") != ""
 }
 
 // selfBlock is the block pal acts for: in the popup (a floating block, no pane to split or call current) the one it
@@ -37,37 +34,24 @@ func selfBlock() string {
 // renaming a session doesn't lose it; entries for sessions that are gone are dropped on the next read.
 type Host struct {
 	session  string          // the session whose tabs run configurations use
-	named    string          // the session --session names, "" without it
 	sessions map[string]bool // live session ids, loaded once
 }
 
-// New is Rex, acting in the session o names, else the one pal runs in ($REX_SESSION).
-func New(o host.Options) host.Host {
-	s := o.Session
+// New is Rex, acting in the session pal runs in: $REX_SESSION, else the session of the block pal acts for (Rex takes
+// a block id wherever a session goes).
+func New() *Host {
+	s := os.Getenv("REX_SESSION")
 	if s == "" {
-		s = os.Getenv("REX_SESSION")
+		s = selfBlock()
 	}
-	return &Host{session: s, named: o.Session}
+	return &Host{session: s}
 }
 
-func (*Host) Name() string { return "rex" }
-
-// Session is the session pal acts in: --session, else $REX_SESSION; "" when neither is set.
-func (r *Host) Session() string { return r.session }
-
-func (r *Host) Terminals() host.Terminals { return Terminals{Session: r.session} }
-func (*Host) Places() host.Places         { return places{} }
-func (*Host) Agents() host.Agents         { return places{} }
-func (*Host) Programs() host.Programs     { return programs{} }
-func (r *Host) Beside() host.Besides      { return beside{r.session} }
-
-// TerminalsIn is the run tabs of the session space (Find's id), unless --session named one.
-func (r *Host) TerminalsIn(space string) host.Terminals {
-	if r.named != "" {
-		return Terminals{Session: r.named}
-	}
-	return Terminals{Session: space}
-}
+func (r *Host) Terminals() host.Terminals             { return Terminals{Session: r.session} }
+func (*Host) TerminalsIn(space string) host.Terminals { return Terminals{Session: space} }
+func (*Host) Places() host.Places                     { return places{} }
+func (*Host) Programs() host.Programs                 { return programs{} }
+func (r *Host) Beside() host.Besides                  { return beside{r.session} }
 
 // registryPath keeps its first name's folder: the sessions of open spaces are recorded there.
 func registryPath() string { return core.StatePath("wtspace", "rex") }

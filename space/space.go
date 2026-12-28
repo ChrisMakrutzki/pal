@@ -27,7 +27,6 @@ type Options struct {
 
 // Result is what open and remove report, also as the JSON output of pal (for scripts and other tools).
 type Result struct {
-	Host    string `json:"host"`
 	SpaceID string `json:"space_id,omitempty"`
 	Path    string `json:"path"`
 	Branch  string `json:"branch,omitempty"`
@@ -49,14 +48,12 @@ func (r Result) Text() string {
 		} else if r.SpaceID != "" {
 			s += "; its space was not closed"
 		}
-	case r.Host == "none":
-		s = "worktree " + core.ShortPath(r.Path) + " (" + r.Branch + ") is ready; no terminal app to open a space in"
 	case r.Created:
-		s = fmt.Sprintf("created %s space for %s (%s)", r.Host, core.ShortPath(r.Path), r.Branch)
+		s = fmt.Sprintf("created space for %s (%s)", core.ShortPath(r.Path), r.Branch)
 	case r.SpaceID == "":
 		s = "no open space for " + core.ShortPath(r.Path)
 	default:
-		s = fmt.Sprintf("%s space for %s (%s)", r.Host, core.ShortPath(r.Path), r.Branch)
+		s = fmt.Sprintf("space for %s (%s)", core.ShortPath(r.Path), r.Branch)
 	}
 	if r.Warning != "" {
 		s += "\nwarning: " + r.Warning
@@ -93,7 +90,7 @@ func Open(h host.Host, dir string, t core.Target, o Options, step func(string)) 
 	if err != nil {
 		return Result{}, err
 	}
-	r := Result{Host: h.Name(), Path: w.Path, Branch: w.Branch, Main: w.Main}
+	r := Result{Path: w.Path, Branch: w.Branch, Main: w.Main}
 	id, err := h.Find(w.Path)
 	if err != nil {
 		return r, err
@@ -167,7 +164,7 @@ func Remove(h host.Host, dir, key string, force bool, mode core.BranchMode) (Res
 
 // RemoveWorktree is Remove for a worktree already found.
 func RemoveWorktree(h host.Host, w core.Worktree, force bool, mode core.BranchMode) (Result, error) {
-	r := Result{Host: h.Name(), Path: w.Path, Branch: w.Branch, Main: w.Main}
+	r := Result{Path: w.Path, Branch: w.Branch, Main: w.Main}
 	id, err := h.Find(w.Path)
 	if err != nil {
 		return r, err

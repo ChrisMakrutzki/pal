@@ -1,4 +1,4 @@
-// Package kit holds what the app adapters under host share: running their CLIs, quoting for a shell, reading
+// Package kit holds what the Rex client under host needs: running their CLIs, quoting for a shell, reading
 // claude's status. It is internal to host, so it is no part of the adapter contract.
 package kit
 

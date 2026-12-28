@@ -47,7 +47,7 @@ func TestClassify(t *testing.T) {
 		"squashed": {Number: 7, State: "MERGED", HeadRefOid: git(t, squashed.Path, "rev-parse", "HEAD")},
 		"open":     {Number: 8, State: "OPEN"},
 	}
-	c := NewCtx(host.None{}, current.Path)
+	c := NewCtx(nil, current.Path)
 	for _, tc := range []struct {
 		w      core.Worktree
 		safe   bool
@@ -94,7 +94,7 @@ func TestSpaceRemoveBothBranchFlags(t *testing.T) {
 	git(t, root, "init", "-q", main)
 	git(t, main, "commit", "-q", "--allow-empty", "-m", "base")
 	git(t, main, "worktree", "add", "-q", "-b", "feat", feat)
-	c := NewCtx(host.None{}, main)
+	c := NewCtx(nil, main)
 	s := &Step{vals: Values{Named: map[string]string{"worktree": feat, "force": "false", "delete_branch": "true", "keep_branch": "true"}}}
 	_, err := spaceRemove(c, s)
 	if err == nil || !strings.Contains(err.Error(), "--delete-branch") || !strings.Contains(err.Error(), "--keep-branch") {
@@ -152,7 +152,7 @@ func TestBusyAgents(t *testing.T) {
 // failCloseHost has a space for every worktree, and fails to close it; log records which spaces it was asked to
 // close, and whether the worktree was already gone then.
 type failCloseHost struct {
-	host.None
+	host.App
 	log  *[]string
 	feat string
 }

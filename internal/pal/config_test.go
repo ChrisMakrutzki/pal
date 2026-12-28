@@ -4,11 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ChrisMakrutzki/pal/host"
 )
 
 func write(t *testing.T, path, content string) {
@@ -52,7 +49,7 @@ steps = ["sh echo project"]
 name = "run"
 steps = ["sh echo replaced"]
 `)
-	reg := Load(NewCtx(host.None{}, dir))
+	reg := Load(NewCtx(nil, dir))
 
 	c, _, err := reg.Match([]string{"pr", "review"})
 	if err != nil || c.Source != "user" || c.Args[0].Complete != "pr" {
@@ -99,7 +96,7 @@ func TestCheck(t *testing.T) {
 }
 
 func TestOptionsCommand(t *testing.T) {
-	c := NewCtx(host.None{}, t.TempDir())
+	c := NewCtx(nil, t.TempDir())
 	cands, err := Complete(c, Arg{Name: "x", OptionsCommand: `printf 'a\tfirst\nb\n\n'`})
 	if err != nil || len(cands) != 2 || cands[0].Value != "a" || cands[0].Detail != "first" || cands[1].Value != "b" {
 		t.Errorf("options_command: %+v %v", cands, err)
@@ -124,17 +121,17 @@ name = "typo"
 requires = ["gihtub"]
 steps = ["sh true"]
 `)
-	reg := Load(NewCtx(host.None{}, dir))
+	reg := Load(NewCtx(nil, dir))
 	names := map[string]bool{}
 	for _, c := range reg.All() {
 		names[c.Name] = true
 	}
-	for _, hidden := range []string{"pr review", "open github", "run", "runs", "space remove", "claude restart", "action"} {
+	for _, hidden := range []string{"pr review", "run", "runs", "space open", "space remove", "claude restart", "go", "action"} {
 		if names[hidden] {
 			t.Errorf("%s listed without what it requires", hidden)
 		}
 	}
-	for _, shown := range []string{"anywhere", "space open", "open finder", "claude update"} {
+	for _, shown := range []string{"anywhere", "doc show", "claude update"} {
 		if !names[shown] {
 			t.Errorf("%s not listed", shown)
 		}
@@ -143,8 +140,8 @@ steps = ["sh true"]
 	if _, _, err := reg.Match([]string{"pr", "review"}); !errors.As(err, &ue) || !strings.Contains(err.Error(), "GitHub") {
 		t.Errorf("running a hidden command: %v", err)
 	}
-	if got := reg.Next([]string{"open"}); slices.Contains(got, "github") {
-		t.Errorf("Next(open) = %q", got)
+	if _, _, err := reg.Match([]string{"space", "open"}); !errors.As(err, &ue) || !strings.Contains(err.Error(), "needs Rex") {
+		t.Errorf("a Rex command outside Rex: %v", err)
 	}
 	if len(reg.Warnings) != 1 || !strings.Contains(reg.Warnings[0], "gihtub") {
 		t.Errorf("warnings %q", reg.Warnings)
@@ -182,26 +179,5 @@ func TestCheckAction(t *testing.T) {
 		if checkAction(bad) == nil {
 			t.Errorf("%+v passed", bad)
 		}
-	}
-}
-
-func TestOn(t *testing.T) {
-	args := []string{"agent", "--on", "box", "send", "--popup", "b1", "hi", "--", "--on", "x"}
-	g, rest, err := SplitGlobals(args)
-	if err != nil || g.On != "box" || !g.Popup || !slices.Equal(rest, []string{"agent", "send", "b1", "hi", "--", "--on", "x"}) {
-		t.Errorf("%+v %q %v", g, rest, err)
-	}
-	if g, _, _ := SplitGlobals([]string{"--on=box", "agent", "list"}); g.On != "box" {
-		t.Errorf("--on=: %+v", g)
-	}
-	// what pal on box runs: the same words, but for where to run them and the popup's wait
-	if got := Forward(args); !slices.Equal(got, []string{"agent", "send", "b1", "hi", "--", "--on", "x"}) {
-		t.Errorf("forward: %q", got)
-	}
-	if got := Forward([]string{"--on=box", "--json", "agent", "list"}); !slices.Equal(got, []string{"--json", "agent", "list"}) {
-		t.Errorf("forward --on=: %q", got)
-	}
-	if err := check(Command{Name: "x", Steps: []string{"sh true"}, Args: []Arg{{Name: "on", Flag: true}}}); err == nil {
-		t.Error("a command's --on passed")
 	}
 }

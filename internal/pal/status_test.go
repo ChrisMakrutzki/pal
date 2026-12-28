@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/ChrisMakrutzki/pal/core"
-	"github.com/ChrisMakrutzki/pal/host"
 )
 
 // A worktree whose run configurations can't be read names why in Errors.
@@ -21,7 +20,7 @@ func TestStatusBrokenConfig(t *testing.T) {
 	git(t, main, "commit", "-q", "--allow-empty", "-m", "base")
 	os.MkdirAll(filepath.Join(main, core.ConfigDir), 0o755)
 	os.WriteFile(filepath.Join(main, core.ConfigDir, "config.toml"), []byte("[[run]\n"), 0o644)
-	st, err := GetStatus(NewCtx(host.None{}, main))
+	st, err := GetStatus(NewCtx(nil, main))
 	if err != nil {
 		t.Fatal(err)
 	}

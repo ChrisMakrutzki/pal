@@ -1,5 +1,5 @@
 // Package pal is the command model behind the pal prompt and CLI: commands are named lists of steps, each step a
-// built-in primitive (space.open, run.start, open.url, sh, …) with arguments that may refer to the command's
+// built-in primitive (space.open, run.start, sh, …) with arguments that may refer to the command's
 // arguments and the context ($target, $1, $WORKTREE).
 //
 // The prompt (a TUI) and the CLI share one Registry, so everything a person can do, an agent can do too.
@@ -32,7 +32,7 @@ type Command struct {
 	Source      string   `json:"source" toml:"-"` // "builtin", "user" or "project"
 	Args        []Arg    `json:"args,omitempty" toml:"args"`
 	Steps       []string `json:"steps" toml:"steps"`
-	// Requires: what it needs from where it runs (repo, github, run, app); elsewhere it is hidden.
+	// Requires: what it needs from where it runs (repo, github, run, rex); elsewhere it is hidden.
 	Requires []string `json:"requires,omitempty" toml:"requires"`
 	// Confirm: the prompt shows what it will do and asks for another enter before running it (removals and the
 	// like). The CLI runs it at once.
@@ -57,7 +57,7 @@ type Arg struct {
 	// Command: the value is a command line, of which only the first word must be one of Options (claude --model opus).
 	Command bool `json:"command,omitempty" toml:"command"`
 	// Rest: the last positional argument, text that takes the words after it too, so a message needs no quotes
-	// (agent send a1 look at the failing test).
+	// (run wait web compiled successfully).
 	Rest bool `json:"rest,omitempty" toml:"rest"`
 	// Repeat: a flag that may be given more than once, each time adding a value (--allow-dir /a --allow-dir /b). The
 	// values are kept joined with newlines; a step reads them with Step.List.
@@ -208,7 +208,9 @@ func (r *Registry) Match(tokens []string) (*Command, []string, error) {
 		}
 	}
 	if best != nil {
-		if what := r.hidden[best.Name]; what != "" {
+		if what := r.hidden[best.Name]; what == "Rex" {
+			return nil, nil, usageErr(best, "%s needs Rex: run it in a Rex terminal", best.Name)
+		} else if what != "" {
 			return nil, nil, usageErr(best, "%s needs %s, which this directory lacks", best.Name, what)
 		}
 		return best, tokens[len(best.words()):], nil

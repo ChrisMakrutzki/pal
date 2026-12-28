@@ -22,9 +22,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Ctx is where a command runs: the terminal app, the directory it was started from and its worktree.
+// Ctx is where a command runs: Rex (nil outside it), the directory it was started from and its worktree.
 type Ctx struct {
-	Host     host.Host
+	Host     host.App
 	Dir      string // where pal was started (-C)
 	Worktree string // the top of Dir's worktree, or Dir outside a repository
 	Main     string // the main checkout of Dir's repository, or Dir
@@ -32,17 +32,15 @@ type Ctx struct {
 	// ConfigFile is the project's .pal/config.toml (the worktree's own when git does not track it, else the main
 	// checkout's); "" without one.
 	ConfigFile string
-	// Interactive: a person at this terminal, so runs and shell steps attach to it. Otherwise (an agent, --json)
-	// nothing reads stdin and a run configuration without an app starts detached.
+	// Interactive: a person at this terminal, so shell steps attach to it. Otherwise (an agent, --json) nothing
+	// reads stdin.
 	Interactive bool
 	// Capture keeps each step's stdout in its report instead of printing it (--json).
 	Capture  bool
 	Out, Err io.Writer
-	// Vars are the context variables: DIR, WORKTREE, MAIN, HOST, BRANCH, PORT, ISSUES_REPO; PR is added when a
+	// Vars are the context variables: DIR, WORKTREE, MAIN, BRANCH, PORT, ISSUES_REPO; PR is added when a
 	// command's steps use it (it asks GitHub).
 	Vars map[string]string
-	// CD is the directory the calling shell should change into afterwards (no app to show a space in).
-	CD string
 	// Progress reports what a running step is doing; may be nil.
 	Progress func(string)
 
@@ -52,12 +50,12 @@ type Ctx struct {
 	warned    bool            // warnIgnored wrote its warnings
 }
 
-// NewCtx is the context for dir in host h. It asks git where dir is and reads the project's config once; the rest
+// NewCtx is the context for dir in Rex h (nil outside Rex). It asks git where dir is and reads the project's config once; the rest
 // of pal takes both from here.
-func NewCtx(h host.Host, dir string) *Ctx {
+func NewCtx(h host.App, dir string) *Ctx {
 	c := &Ctx{Host: h, Dir: dir, Out: os.Stdout, Err: os.Stderr}
 	c.Worktree, c.Main, c.Repo = core.Locate(dir)
-	c.Vars = map[string]string{"DIR": c.Dir, "WORKTREE": c.Worktree, "MAIN": c.Main, "HOST": h.Name()}
+	c.Vars = map[string]string{"DIR": c.Dir, "WORKTREE": c.Worktree, "MAIN": c.Main}
 	c.ConfigFile = core.ConfigFile(c.Worktree, c.Main)
 	c.config, c.configErr = core.ReadConfig(c.ConfigFile)
 	if c.config.IssuesRepo != "" {
@@ -107,7 +105,9 @@ type Primitive struct {
 	Shows bool
 	// Reads: it only finds out and reports, changing nothing, so the prompt can run it and stay open.
 	Reads bool
-	Run   func(c *Ctx, s *Step) (any, error)
+	// Rex: it acts in Rex (spaces, tabs, terminals) and fails outside it.
+	Rex bool
+	Run func(c *Ctx, s *Step) (any, error)
 	// Preview is what Run would do, found out without doing it (--dry-run); nil when the step's line says it all.
 	Preview func(c *Ctx, s *Step) (any, error)
 }
@@ -322,7 +322,9 @@ func DryRun(c *Ctx, cmd *Command, v Values) ([]StepReport, error) {
 			return out, err
 		}
 		r := StepReport{Step: shown, OK: true}
-		if p.Preview != nil {
+		if p.Rex && c.Host == nil {
+			r.Text = errNotRex.Error()
+		} else if p.Preview != nil {
 			res, err := p.Preview(c, s)
 			r.Result, r.Text, r.Shows = res, textOf(res), true
 			if err != nil {
@@ -353,7 +355,12 @@ func Run(c *Ctx, cmd *Command, v Values, rep Reporter) ([]StepReport, error) {
 			c.Out = &buf
 		}
 		t0 := time.Now()
-		res, err := p.Run(c, s)
+		var res any
+		if p.Rex && c.Host == nil {
+			err = errNotRex
+		} else {
+			res, err = p.Run(c, s)
+		}
 		c.Out = out
 		r := StepReport{Step: shown, OK: err == nil, Ms: time.Since(t0).Milliseconds(), Output: buf.String(), Result: res,
 			Text: textOf(res), Shows: p.Shows}
@@ -376,7 +383,7 @@ var identifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 func (c *Ctx) shell(s *Step, script string, capture bool) (string, error) {
 	cmd := exec.Command("/bin/sh", append([]string{"-c", script, "pal"}, s.Positional...)...)
 	cmd.Dir = c.Worktree
-	cmd.Env = append(os.Environ(), "PAL_MAIN="+c.Main, "PAL_HOST="+c.Host.Name())
+	cmd.Env = append(os.Environ(), "PAL_MAIN="+c.Main)
 	for k, v := range s.Vars {
 		if identifier.MatchString(k) {
 			cmd.Env = append(cmd.Env, k+"="+v)

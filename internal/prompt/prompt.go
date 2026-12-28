@@ -597,10 +597,6 @@ func (m *model) submit(picked bool) tea.Cmd {
 		m.msg = err.Error()
 		return nil
 	}
-	if g.Host != "" { // another app: its commands are not this prompt's to check
-		m.chosen = strings.TrimSpace(m.input)
-		return tea.Quit
-	}
 	if st.loading { // -C names a directory that is not read yet, or none
 		if sc := m.scopes[st.dir]; sc != nil && sc.err != nil {
 			m.msg = sc.err.Error()
@@ -937,7 +933,7 @@ func (m *model) View() string {
 	}
 	var b strings.Builder
 	title := sTitle.Background(cSelect).Render("pal")
-	where := m.c.Host.Name() + " · " + core.ShortPath(m.c.Worktree)
+	where := core.ShortPath(m.c.Worktree)
 	right := sMuted.Render(cutLeft(where, max(m.w-lipgloss.Width(title)-3, 0)))
 	b.WriteString(title + strings.Repeat(" ", max(m.w-lipgloss.Width(title)-lipgloss.Width(right)-1, 1)) + right + "\n")
 	b.WriteString(m.statusLine() + "\n\n")

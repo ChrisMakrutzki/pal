@@ -237,9 +237,7 @@ func cleanup(c *Ctx, listOnly bool) (CleanupList, error) {
 				if own, err = c.Host.Find(w.Path); err == nil {
 					err = core.Remove(w, false, core.BranchIfMerged)
 				}
-				if err == nil {
-					c.CD = c.Main // the shell's directory is gone
-				} else {
+				if err != nil {
 					own = ""
 				}
 			} else if r, rerr := space.RemoveWorktree(c.Host, w, false, core.BranchIfMerged); r.Removed {
