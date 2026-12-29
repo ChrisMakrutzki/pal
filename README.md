@@ -130,7 +130,7 @@ The agent runs these commands. The [agent skill](#the-agent-skill) tells the age
 | `status`, `branch update` | where a worktree stands, and a rebase onto the default branch |
 | `go` | jump to a terminal, with agents that need you listed first |
 | `diff show`, `doc show` | a diff or a Markdown file beside the terminal, to comment on and approve |
-| `claude update`, `claude restart` | upgrade Claude Code and restart the idle agents that run an older version |
+| `claude update`, `claude restart` | upgrade Claude Code and restart the idle agents that run an older version; `claude restart --force` restarts every idle one, e.g. after a skill, plugin, settings or CLAUDE.md change (busy ones are still skipped) |
 | `skill install`, `skill show` | install the agent skill, or print it |
 
 Every command takes `--json` for scripts and agents, `--dry-run` to print its steps without running them, and `-C <dir>` to work in another directory. The exit status is 0 when it worked, 1 when a step failed and 2 for a usage error.
