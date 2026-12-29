@@ -127,9 +127,27 @@ func hasTranscript(id string) bool {
 	return len(m) > 0
 }
 
-// Report is what RestartOutdated did.
+// Decide is what a restart does to the instance, given the installed version: action "restart", with reason
+// "outdated" (another version) or "forced" (the installed version, restarted only when force is set); "skip", with
+// its status as reason, for a busy one that would otherwise be restarted; or "" to leave it alone and not list it.
+// Busy instances are never restarted, so no running work is cut off.
+func Decide(in Instance, version string, force bool) (action, reason string) {
+	switch {
+	case in.Version == version && !force:
+		return "", ""
+	case in.Status != "idle":
+		return "skip", in.Status
+	case in.Version != version:
+		return "restart", "outdated"
+	default:
+		return "restart", "forced"
+	}
+}
+
+// Report is what RestartIdle did. Each restarted entry ends in why: "(outdated)" or "(forced)".
 type Report struct {
 	Version   string
+	Forced    bool // run with force: every idle instance was restarted
 	Restarted []string
 	Skipped   []string // busy, with why
 	Failed    []string
@@ -139,7 +157,11 @@ func (r Report) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "claude %s installed", r.Version)
 	if len(r.Restarted)+len(r.Skipped)+len(r.Failed) == 0 {
-		b.WriteString("; every claude running here is on it")
+		if r.Forced {
+			b.WriteString("; no claude running here")
+		} else {
+			b.WriteString("; every claude running here is on it")
+		}
 	}
 	for _, s := range r.Restarted {
 		b.WriteString("\n  restarted " + s)
@@ -153,10 +175,16 @@ func (r Report) String() string {
 	return b.String()
 }
 
-// RestartOutdated restarts the app's idle instances that run another version than the installed one. Busy ones are
-// left alone, so no running work is cut off.
-func RestartOutdated(app Terminals) (Report, error) {
-	version, err := InstalledVersion()
+// Seams for tests: the installed version and restarting an instance.
+var (
+	installedVersion = InstalledVersion
+	restart          = Restart
+)
+
+// RestartIdle restarts the app's idle instances that run another version than the installed one, and with force
+// every idle one, as Decide says. Busy ones are left alone, so no running work is cut off.
+func RestartIdle(app Terminals, force bool) (Report, error) {
+	version, err := installedVersion()
 	if err != nil {
 		return Report{}, err
 	}
@@ -164,17 +192,16 @@ func RestartOutdated(app Terminals) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	r := Report{Version: version}
+	r := Report{Version: version, Forced: force}
 	for _, in := range ins {
-		switch {
-		case in.Version == version:
-		case in.Status != "idle":
-			r.Skipped = append(r.Skipped, in.Label()+" ("+in.Status+")")
-		default:
-			if err := Restart(in); err != nil {
+		switch action, reason := Decide(in, version, force); action {
+		case "skip":
+			r.Skipped = append(r.Skipped, in.Label()+" ("+reason+")")
+		case "restart":
+			if err := restart(in); err != nil {
 				r.Failed = append(r.Failed, in.Label()+": "+err.Error())
 			} else {
-				r.Restarted = append(r.Restarted, in.Label())
+				r.Restarted = append(r.Restarted, in.Label()+" ("+reason+")")
 			}
 		}
 	}

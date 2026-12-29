@@ -101,7 +101,8 @@ func init() {
 		{Name: "claude.update", Shows: true, Run: claudeUpdate,
 			Description: "upgrade claude, then restart Rex's idle claudes on an older version"},
 		{Name: "claude.restart", Rex: true, Shows: true, Run: claudeRestart, Preview: claudeList,
-			Description: "restart Rex's idle claudes on an older version; --dry-run only shows them"},
+			Description: "restart Rex's idle claudes on an older version, with --force every idle one; --dry-run only shows them",
+			Args:        []Arg{{Name: "force", Flag: true, Bool: true, Description: "also idle claudes already on the installed version"}}},
 		{Name: "sh", Raw: true, Shows: true, Args: []Arg{{Name: "script"}},
 			Description: "run a shell script in the worktree; variables are in its environment, the command's positional arguments are $1, $2…",
 			Run:         func(c *Ctx, s *Step) (any, error) { _, err := c.shell(s, s.Raw, false); return nil, err }},
@@ -521,14 +522,14 @@ func claudeUpdate(c *Ctx, s *Step) (any, error) {
 	if c.Host == nil {
 		return nil, nil // outside Rex: no claudes to restart
 	}
-	return claudeRestart(c, s)
+	return restartClaudes(c, false) // outdated ones only
 }
 
 // ClaudeState is a running claude as claude.restart --dry-run reports it.
 type ClaudeState struct {
 	Instance string `json:"instance"`
 	Version  string `json:"version"`
-	Action   string `json:"action"` // restart, current, or skip (busy)
+	Action   string `json:"action"` // restart, restart (forced), current, or skip (busy)
 }
 
 // ClaudeList is what claude.restart --dry-run reports.
@@ -546,9 +547,18 @@ func (l ClaudeList) Text() string {
 }
 
 func claudeRestart(c *Ctx, s *Step) (any, error) {
+	return restartClaudes(c, s.Bool("force"))
+}
+
+// restartClaudes restarts Rex's idle claudes on an older version, and with force every idle one.
+func restartClaudes(c *Ctx, force bool) (any, error) {
 	app := c.Host.Programs()
-	c.progress("restarting idle claudes on an older version")
-	return claude.RestartOutdated(app)
+	if force {
+		c.progress("restarting idle claudes")
+	} else {
+		c.progress("restarting idle claudes on an older version")
+	}
+	return claude.RestartIdle(app, force)
 }
 
 // claudeList is what claude.restart would do to each running claude.
@@ -562,18 +572,27 @@ func claudeList(c *Ctx, s *Step) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return claudeStates(ins, version, s.Bool("force")), nil
+}
+
+// claudeStates is what claude.restart would do to each instance, as claude.Decide says.
+func claudeStates(ins []claude.Instance, version string, force bool) ClaudeList {
 	out := ClaudeList{}
 	for _, in := range ins {
-		action := "restart"
-		switch {
-		case in.Version == version:
+		var action string
+		switch a, reason := claude.Decide(in, version, force); {
+		case a == "":
 			action = "current"
-		case in.Status != "idle":
-			action = "skip (" + in.Status + ")"
+		case a == "skip":
+			action = "skip (" + reason + ")"
+		case reason == "forced":
+			action = "restart (forced)"
+		default:
+			action = "restart"
 		}
 		out = append(out, ClaudeState{in.Label(), in.Version, action})
 	}
-	return out, nil
+	return out
 }
 
 func setVar(c *Ctx, s *Step) (any, error) {

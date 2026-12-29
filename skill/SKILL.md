@@ -61,4 +61,4 @@ Where a worktree stands: `pal status --json` (in `-C <worktree>`) gives its bran
 
 Updating a branch: `pal branch update [worktree] --json` fetches, then rebases the worktree's branch onto `origin/<default>` (the default branch itself fast-forwards). Uncommitted changes stay, like `git pull`; it refuses only when they are in files the update changes. A rebase with conflicts is aborted, changing nothing. Both are exit 1 with the reason in `error`. `result.result` is `rebased`, `fast-forwarded` or `up to date`.
 
-Restarting outdated Claude instances: `pal claude restart --dry-run --json` shows what it would do, `pal claude restart --json` restarts the idle ones in Rex on their conversations and skips busy ones.
+Restarting outdated Claude instances: `pal claude restart --dry-run --json` shows what it would do, `pal claude restart --json` restarts the idle ones in Rex on their conversations and skips busy ones. Add `--force` to restart every idle one, also those on the installed version, e.g. after a skill, plugin, settings or CLAUDE.md change (busy ones are still skipped); each restarted one says why: `(outdated)` or `(forced)`.

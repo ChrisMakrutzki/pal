@@ -11,12 +11,19 @@ import (
 	"github.com/ChrisMakrutzki/pal/core"
 )
 
-// terminals is one terminal (t1) whose foreground is pid 77, recording the lines typed into it.
-type terminals struct{ typed []string }
+// terminals is one terminal (t1) whose foreground is pid 77, or the foregrounds in fgs, recording the lines typed
+// into it.
+type terminals struct {
+	typed []string
+	fgs   []Foreground
+}
 
 func (*terminals) Name() string { return "Test" }
 
-func (*terminals) Foregrounds() ([]Foreground, error) {
+func (a *terminals) Foregrounds() ([]Foreground, error) {
+	if a.fgs != nil {
+		return a.fgs, nil
+	}
 	return []Foreground{{Terminal: "t1", PID: 77}}, nil
 }
 
@@ -89,5 +96,130 @@ func TestRestartLineQuoted(t *testing.T) {
 	}
 	if line := restartLine(Instance{PID: 1, SessionID: "none"}); line != "claude" {
 		t.Errorf("no transcript: %q", line)
+	}
+}
+
+// Decide restarts idle outdated instances, with force also idle current ones, and never busy ones.
+func TestDecide(t *testing.T) {
+	for _, c := range []struct {
+		status, version string
+		force           bool
+		action, reason  string
+	}{
+		{"idle", "1.0.0", false, "restart", "outdated"},
+		{"idle", "2.0.0", false, "", ""},
+		{"busy", "1.0.0", false, "skip", "busy"},
+		{"busy", "2.0.0", false, "", ""},
+		{"idle", "1.0.0", true, "restart", "outdated"},
+		{"idle", "2.0.0", true, "restart", "forced"},
+		{"busy", "1.0.0", true, "skip", "busy"},
+		{"busy", "2.0.0", true, "skip", "busy"},
+	} {
+		action, reason := Decide(Instance{Status: c.status, Version: c.version}, "2.0.0", c.force)
+		if action != c.action || reason != c.reason {
+			t.Errorf("%s %s force=%v: %q %q, want %q %q", c.status, c.version, c.force, action, reason, c.action, c.reason)
+		}
+	}
+}
+
+// fakeRun sets up claudes in terminals t<pid> with the given status and version, installed version 2.0.0, and a
+// restart that records the pids it restarts instead of stopping them.
+func fakeRun(t *testing.T, ins map[int][2]string) (*terminals, *[]int) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app := &terminals{fgs: []Foreground{}}
+	for pid := 1; pid <= 9; pid++ { // in pid order
+		sv, ok := ins[pid]
+		if !ok {
+			continue
+		}
+		b, err := json.Marshal(map[string]any{"pid": pid, "sessionId": fmt.Sprintf("s%d", pid), "status": sv[0],
+			"version": sv[1], "name": fmt.Sprintf("c%d", pid)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "sessions", fmt.Sprintf("%d.json", pid)), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		app.fgs = append(app.fgs, Foreground{Terminal: fmt.Sprintf("t%d", pid), PID: pid})
+	}
+	var restarted []int
+	oldVersion, oldRestart := installedVersion, restart
+	t.Cleanup(func() { installedVersion, restart = oldVersion, oldRestart })
+	installedVersion = func() (string, error) { return "2.0.0", nil }
+	restart = func(in Instance) error {
+		restarted = append(restarted, in.PID)
+		return nil
+	}
+	return app, &restarted
+}
+
+// With force, an idle claude on the installed version is restarted and a busy one is skipped.
+func TestRestartIdleForced(t *testing.T) {
+	app, restarted := fakeRun(t, map[int][2]string{1: {"idle", "2.0.0"}, 2: {"busy", "2.0.0"}, 3: {"idle", "1.0.0"}})
+	r, err := RestartIdle(app, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(*restarted) != "[1 3]" {
+		t.Errorf("restarted %v", *restarted)
+	}
+	want := "claude 2.0.0 installed\n  restarted Test: c1 (forced)\n  restarted Test: c3 (outdated)\n  skipped Test: c2 (busy)"
+	if r.String() != want {
+		t.Errorf("report:\n%s\nwant:\n%s", r, want)
+	}
+}
+
+// Without force, only idle outdated claudes are restarted; current ones are not listed.
+func TestRestartIdleUnforced(t *testing.T) {
+	app, restarted := fakeRun(t, map[int][2]string{1: {"idle", "2.0.0"}, 2: {"busy", "1.0.0"}, 3: {"idle", "1.0.0"},
+		4: {"busy", "2.0.0"}})
+	r, err := RestartIdle(app, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(*restarted) != "[3]" {
+		t.Errorf("restarted %v", *restarted)
+	}
+	want := "claude 2.0.0 installed\n  restarted Test: c3 (outdated)\n  skipped Test: c2 (busy)"
+	if r.String() != want {
+		t.Errorf("report:\n%s\nwant:\n%s", r, want)
+	}
+}
+
+// A failed restart is listed with its error, and the others still run.
+func TestRestartIdleFailed(t *testing.T) {
+	app, restarted := fakeRun(t, map[int][2]string{1: {"idle", "1.0.0"}, 2: {"idle", "1.0.0"}})
+	restart = func(in Instance) error {
+		if in.PID == 1 {
+			return fmt.Errorf("boom")
+		}
+		*restarted = append(*restarted, in.PID)
+		return nil
+	}
+	r, err := RestartIdle(app, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "claude 2.0.0 installed\n  restarted Test: c2 (outdated)\n  failed Test: c1: boom"; r.String() != want {
+		t.Errorf("report:\n%s\nwant:\n%s", r, want)
+	}
+}
+
+func TestReportString(t *testing.T) {
+	if s := (Report{Version: "2.0.0"}).String(); s != "claude 2.0.0 installed; every claude running here is on it" {
+		t.Errorf("empty: %q", s)
+	}
+	if s := (Report{Version: "2.0.0", Forced: true}).String(); s != "claude 2.0.0 installed; no claude running here" {
+		t.Errorf("empty forced: %q", s)
+	}
+	r := Report{Version: "2.0.0", Forced: true, Restarted: []string{"a (forced)", "b (outdated)"}}
+	if s := r.String(); s != "claude 2.0.0 installed\n  restarted a (forced)\n  restarted b (outdated)" {
+		t.Errorf("restarted: %q", s)
 	}
 }

@@ -60,7 +60,7 @@ func Builtins() []Command {
 		// claude
 		of("claude.update", Command{Description: "upgrade claude and restart Rex's idle claudes on an older version"}),
 		of("claude.restart", Command{Requires: rex,
-			Description: "restart Rex's idle claudes on an older version (--dry-run: only list them)"}),
+			Description: "restart Rex's idle claudes on an older version (--force: every idle one; --dry-run: only list them)"}),
 
 		// pal's own agent skill
 		of("skill.install", Command{}),
