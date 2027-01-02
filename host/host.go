@@ -24,6 +24,8 @@ type Spec struct {
 	// Agent, if set, starts in the first tab instead of its Command, with Task as its first message.
 	Agent []string
 	Task  string
+	// Env is set in the first tab's terminal when it starts, e.g. PAL_ROLE; the other tabs don't get it.
+	Env map[string]string
 	// NoFocus leaves the app showing what it shows; the new space waits in the background.
 	NoFocus bool
 }

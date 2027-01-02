@@ -136,6 +136,17 @@ func init() {
 			}
 			return out, nil
 		}},
+		"role": {List: func(c *Ctx, a Arg) ([]Candidate, error) { // the role files that read, with their descriptions
+			var out []Candidate
+			files := c.roleFiles()
+			for n, f := range files {
+				if r, err := readRole(n, f); err == nil {
+					out = append(out, Candidate{Value: r.Name, Detail: r.Description})
+				}
+			}
+			sort.Slice(out, func(i, j int) bool { return out[i].Value < out[j].Value })
+			return out, nil
+		}},
 		"enum": {List: func(c *Ctx, a Arg) ([]Candidate, error) {
 			var out []Candidate
 			for _, o := range a.Options {

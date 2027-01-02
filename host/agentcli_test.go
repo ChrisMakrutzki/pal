@@ -39,35 +39,41 @@ func TestAgentFlags(t *testing.T) {
 	for _, tc := range []struct {
 		agent, model string
 		dirs         []string
+		role         string
 		want         []string
 		err          []string // what the error names
 	}{
-		{"claude", "sonnet", []string{"/a", "/b"}, []string{"--model", "sonnet", "--add-dir", "/a", "--add-dir", "/b"}, nil},
-		{"codex", "sonnet", []string{"/a", "/b"}, []string{"--model", "sonnet", "--add-dir", "/a", "--add-dir", "/b"}, nil},
-		{"pi", "x", nil, []string{"--model", "x"}, nil},
-		{"pi", "", []string{"/a"}, nil, []string{"pi", "--allow-dir"}},
-		{"claude", "", nil, nil, nil},
-		{"codex", "", nil, nil, nil},
-		{"pi", "", nil, nil, nil},
-		{"aider", "x", nil, nil, []string{"aider"}},
-		{"aider", "", []string{"/a"}, nil, []string{"aider"}},
-		{"aider", "", nil, nil, nil},
+		{"claude", "sonnet", []string{"/a", "/b"}, "", []string{"--model", "sonnet", "--add-dir", "/a", "--add-dir", "/b"}, nil},
+		{"codex", "sonnet", []string{"/a", "/b"}, "", []string{"--model", "sonnet", "--add-dir", "/a", "--add-dir", "/b"}, nil},
+		{"pi", "x", nil, "", []string{"--model", "x"}, nil},
+		{"pi", "", []string{"/a"}, "", nil, []string{"pi", "--allow-dir"}},
+		{"claude", "", nil, "", nil, nil},
+		{"codex", "", nil, "", nil, nil},
+		{"pi", "", nil, "", nil, nil},
+		{"aider", "x", nil, "", nil, []string{"aider"}},
+		{"aider", "", []string{"/a"}, "", nil, []string{"aider"}},
+		{"aider", "", nil, "", nil, nil},
+		{"claude", "opus", []string{"/a"}, "/r/x.md", []string{"--model", "opus", "--add-dir", "/a", "--append-system-prompt-file", "/r/x.md"}, nil},
+		{"claude", "", nil, "/r/x.md", []string{"--append-system-prompt-file", "/r/x.md"}, nil},
+		{"codex", "", nil, "/r/x.md", nil, []string{"role needs claude for now", "codex"}},
+		{"codex", "m", nil, "/r/x.md", nil, []string{"role needs claude for now", "codex"}},
+		{"pi", "", nil, "/r/x.md", nil, []string{"role needs claude for now", "pi"}},
 	} {
-		got, err := AgentFlags(tc.agent, tc.model, tc.dirs)
+		got, err := AgentFlags(tc.agent, tc.model, tc.dirs, tc.role)
 		if tc.err != nil {
 			if err == nil {
-				t.Errorf("AgentFlags(%s, %q, %q) = %q, want an error", tc.agent, tc.model, tc.dirs, got)
+				t.Errorf("AgentFlags(%s, %q, %q, %q) = %q, want an error", tc.agent, tc.model, tc.dirs, tc.role, got)
 				continue
 			}
 			for _, w := range tc.err {
 				if !strings.Contains(err.Error(), w) {
-					t.Errorf("AgentFlags(%s, %q, %q): error %q does not name %s", tc.agent, tc.model, tc.dirs, err, w)
+					t.Errorf("AgentFlags(%s, %q, %q, %q): error %q does not name %s", tc.agent, tc.model, tc.dirs, tc.role, err, w)
 				}
 			}
 			continue
 		}
 		if err != nil || !slices.Equal(got, tc.want) {
-			t.Errorf("AgentFlags(%s, %q, %q) = %q, %v; want %q", tc.agent, tc.model, tc.dirs, got, err, tc.want)
+			t.Errorf("AgentFlags(%s, %q, %q, %q) = %q, %v; want %q", tc.agent, tc.model, tc.dirs, tc.role, got, err, tc.want)
 		}
 	}
 	for _, a := range KnownAgents {

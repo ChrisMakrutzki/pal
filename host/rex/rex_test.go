@@ -1,11 +1,13 @@
 package rex
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ChrisMakrutzki/pal/host"
 	"github.com/ChrisMakrutzki/pal/host/internal/kit"
 )
 
@@ -166,5 +168,73 @@ func TestSessionID(t *testing.T) {
 	}
 	if id, err := sessionID("session:s2"); err != nil || id != "session:s2" {
 		t.Errorf("session: %q %v", id, err)
+	}
+}
+
+// A spec's env goes into its first block's options only; without one no env is sent.
+func TestCreateSetsEnvOnTheFirstBlock(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for _, env := range []map[string]string{{"PAL_ROLE": "reviewer"}, nil} {
+		calls, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
+			if slices.Contains(cmd, "session.create") {
+				return `{"session_id":"s1","initial_windows":[{"window_id":"w1","block_ids":["b1"]},{"window_id":"w2","block_ids":["b2"]}]}`, nil
+			}
+			return "", nil
+		})
+		s := host.Spec{Name: "x", Dir: "/w", Tabs: []host.Tab{{Name: "reviewer"}, {Name: "test", Command: "npm test"}},
+			Agent: []string{"claude"}, Env: env, NoFocus: true}
+		if _, err := (&Host{}).Create(s); err != nil {
+			t.Fatal(err)
+		}
+		restore()
+		create := (*calls)[0]
+		_, req, _ := strings.Cut(create, " <<< ")
+		var r struct {
+			Windows []struct {
+				Layout struct {
+					Block struct {
+						Options map[string]any `json:"options"`
+					} `json:"block"`
+				} `json:"layout"`
+			} `json:"initial_windows"`
+		}
+		if err := json.Unmarshal([]byte(req), &r); err != nil || len(r.Windows) != 2 {
+			t.Fatalf("request %q: %v", req, err)
+		}
+		first, second := r.Windows[0].Layout.Block.Options, r.Windows[1].Layout.Block.Options
+		if _, ok := second["env"]; ok {
+			t.Errorf("env on the second block: %q", req)
+		}
+		if got, ok := first["env"]; ok != (env != nil) || env != nil && got.(map[string]any)["PAL_ROLE"] != "reviewer" {
+			t.Errorf("env %v: first block's options %v", env, first)
+		}
+	}
+}
+
+// here makes a new tab even when one has the label, with the env, and types the agent into it.
+func TestNewTab(t *testing.T) {
+	calls, restore := kit.Fake(func(cmd []string, _ string) (string, error) {
+		switch {
+		case slices.Contains(cmd, "session.view"):
+			return `{"windows":[{"window_id":"w1","label":"reviewer","focused_block_id":"b1"}]}`, nil
+		case slices.Contains(cmd, "session.new_window"):
+			return `{"window_id":"w9","block_ids":["b9"]}`, nil
+		}
+		return "", nil
+	})
+	defer restore()
+	id, err := (&Host{session: "session:s1"}).NewTab("reviewer", "/w", "claude --append-system-prompt-file /r.md",
+		map[string]string{"PAL_ROLE": "reviewer"}, true)
+	if err != nil || id != "session:s1" {
+		t.Fatalf("%q, %v", id, err)
+	}
+	c := *calls
+	if len(c) != 2 || !strings.Contains(c[0], "session.new_window") || !strings.Contains(c[0], `"window_label":"reviewer"`) ||
+		!strings.Contains(c[0], `"cwd":"/w"`) || !strings.Contains(c[0], `"env":{"PAL_ROLE":"reviewer"}`) ||
+		!strings.Contains(c[1], `"block_id":"b9"`) || !strings.Contains(c[1], `"data":"claude --append-system-prompt-file /r.md\n"`) {
+		t.Errorf("ran %q", c)
+	}
+	if _, err := (&Host{}).NewTab("reviewer", "/w", "claude", nil, true); err == nil || !strings.Contains(err.Error(), "no Rex session") {
+		t.Errorf("no session: %v", err)
 	}
 }

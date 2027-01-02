@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -30,6 +31,8 @@ var (
 		Description: "a folder outside the worktree the agent may use (repeatable), passed in the agent's own spelling"}
 	agentFlags = []Arg{
 		{Name: "agent", Flag: true, Complete: "agentcli", Command: true, Description: "start this agent in the first tab: claude, codex or pi, whichever are installed"},
+		{Name: "role", Flag: true, Complete: "role",
+			Description: "start the agent with this role file's text appended to its system prompt, its agent, model and where as defaults (see pal role list)"},
 		{Name: "task", Flag: true, Description: "the agent's first message (without --agent: the first installed of claude, codex and pi)"},
 		modelArg, allowDir,
 		{Name: "no_focus", Flag: true, Bool: true, Description: "make the space in the background"},
@@ -49,7 +52,8 @@ func init() {
 		{Name: "space.open", Rex: true, Run: spaceOpen,
 			Description: "make the worktree for pr:N, issue:N, a URL or a branch (new:<branch> or a name no branch has: a new one), or take a directory, then show its space",
 			Args: append(append([]Arg{
-				{Name: "target", Complete: "target", Description: "pr:N, issue:N, a GitHub PR or issue URL, or a branch name (new or existing); with --dir a folder"},
+				{Name: "target", Complete: "target", OptionalWith: "role",
+					Description: "pr:N, issue:N, a GitHub PR or issue URL, or a branch name (new or existing); with --dir a folder; with --role the role's where when left out"},
 				{Name: "dir", Flag: true, Bool: true, Description: "the target is a directory, also a relative one"}},
 				agentFlags...),
 				Arg{Name: "command", Flag: true, Description: "a new space's first tab runs this instead of a shell, e.g. a board"},
@@ -134,29 +138,58 @@ func table(rows func(w *tabwriter.Writer)) string {
 
 func spaceOpen(c *Ctx, s *Step) (any, error) {
 	c.warnIgnored()
+	var role *Role
+	if name := s.Str("role"); name != "" {
+		r, err := c.findRole(name)
+		if err != nil {
+			return nil, err
+		}
+		role = &r
+	}
+	target, isDir, here := s.Str("target"), s.Bool("dir"), false
+	if target == "" { // left out for the role's where
+		switch {
+		case role == nil || role.Where == "" || role.Where == "worktree":
+			return nil, c.missingTarget()
+		case role.Where == "here":
+			here = true
+		default:
+			target, isDir = role.Where, true
+		}
+	}
 	var t core.Target
 	var err error
-	if s.Bool("dir") {
-		t, err = c.dirTarget(s.Str("target"))
-	} else {
-		t, err = core.ParseTarget(s.Str("target"))
+	switch {
+	case here:
+	case isDir:
+		t, err = c.dirTarget(target)
+	default:
+		t, err = core.ParseTarget(target)
 	}
 	if err != nil {
 		return nil, err
 	}
 	so := space.Options{NoFocus: s.Bool("no_focus"), Task: s.Str("task"), Command: s.Str("command"), Replace: s.Bool("replace"),
 		Base: s.Str("base")}
-	if so.Base != "" && t.Kind == "path" {
+	if so.Base != "" && (here || t.Kind == "path") {
 		return nil, fmt.Errorf("--base: only for a new branch")
 	}
-	if a := s.Str("agent"); a != "" || so.Task != "" {
-		if so.Agent, err = c.agentCommand(a, s); err != nil {
+	if a := s.Str("agent"); a != "" || so.Task != "" || role != nil {
+		if so.Agent, err = c.agentCommand(a, s, role); err != nil {
 			return nil, err
 		}
 	} else if s.Str("model") != "" || len(s.List("allow_dir")) > 0 {
 		return nil, errors.New("--model and --allow-dir need --agent or --task: no agent would start")
 	}
-	r, err := space.Open(c.Host, c.Main, t, so, c.progress)
+	if role != nil {
+		so.Label, so.Env = role.Name, map[string]string{"PAL_ROLE": role.Name}
+	}
+	var r space.Result
+	if here {
+		r, err = c.openHere(so)
+	} else {
+		r, err = space.Open(c.Host, c.Main, t, so, c.progress)
+	}
 	if err != nil {
 		return r, err
 	}
@@ -164,10 +197,49 @@ func spaceOpen(c *Ctx, s *Step) (any, error) {
 	return r, nil
 }
 
+// openHere starts the agent of so in a new tab of the space pal runs in, in this worktree.
+func (c *Ctx) openHere(so space.Options) (space.Result, error) {
+	r := space.Result{Path: c.Worktree, Branch: c.Vars["BRANCH"], Main: c.Main}
+	sp := host.Spec{Name: filepath.Base(c.Worktree), Dir: c.Worktree, Tabs: []host.Tab{{Name: so.Label}}, Agent: so.Agent, Task: so.Task}
+	line, err := sp.FirstCommand()
+	if err != nil {
+		return r, err
+	}
+	c.progress("opening a " + so.Label + " tab here")
+	r.SpaceID, err = c.Host.NewTab(so.Label, c.Worktree, line, so.Env, so.NoFocus)
+	var ns *host.NotShownError
+	if errors.As(err, &ns) { // the tab is there, the app just didn't switch to it
+		r.Warning, err = ns.Error(), nil
+	}
+	return r, err
+}
+
+// missingTarget is the usage error for a space.open without a target and no role's where to take instead: the
+// command's own, as Bind gives it without --role, when a command runs the step.
+func (c *Ctx) missingTarget() error {
+	if cmd := c.command; cmd != nil {
+		for i, a := range cmd.Args {
+			if !a.Flag && a.OptionalWith != "" {
+				return missingArg(cmd, cmd.Name, cmd.Usage(), &cmd.Args[i])
+			}
+		}
+	}
+	p := primitives["space.open"]
+	return missingArg(nil, p.Name, p.Usage(), &p.Args[0])
+}
+
 // agentCommand is the words of the agent's command line: agent (a command such as "claude --verbose"; "" for the
-// default agent), then the step's --model and --allow-dir (resolved like a --dir target) in that agent's spelling.
-func (c *Ctx) agentCommand(agent string, s *Step) ([]string, error) {
+// role's agent, else the default agent), then the step's --model (else the role's) and --allow-dir (resolved like a
+// --dir target) and the role's prompt file in that agent's spelling. role may be nil.
+func (c *Ctx) agentCommand(agent string, s *Step, role *Role) ([]string, error) {
 	words := strings.Fields(agent)
+	if len(words) == 0 && role != nil && role.Agent != "" {
+		if !slices.Contains(host.InstalledAgents(), role.Agent) {
+			return nil, fmt.Errorf("--role %s: agent must be an installed agent (%s; installed: %s)", role.Name,
+				strings.Join(host.KnownAgents, ", "), orNone(host.InstalledAgents()))
+		}
+		words = []string{role.Agent}
+	}
 	if len(words) == 0 {
 		a, err := defaultAgent()
 		if err != nil {
@@ -183,9 +255,24 @@ func (c *Ctx) agentCommand(agent string, s *Step) ([]string, error) {
 		}
 		dirs = append(dirs, t.Key)
 	}
-	flags, err := host.AgentFlags(filepath.Base(words[0]), s.Str("model"), dirs)
+	model, roleFile := s.Str("model"), ""
+	if role != nil {
+		if model == "" {
+			model = role.Model
+		}
+		roleFile = role.promptFile()
+	}
+	flags, err := host.AgentFlags(filepath.Base(words[0]), model, dirs, roleFile)
 	if err != nil {
+		if role != nil && strings.HasPrefix(err.Error(), "role needs") {
+			err = fmt.Errorf("--role %s: %w", role.Name, err)
+		}
 		return nil, err
+	}
+	if role != nil {
+		if _, err := role.writePromptFile(); err != nil {
+			return nil, err
+		}
 	}
 	return append(words, flags...), nil
 }

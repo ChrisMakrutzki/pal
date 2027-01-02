@@ -15,6 +15,9 @@ import (
 type Options struct {
 	Agent []string // start this agent in the first tab, e.g. ["claude"]; empty for a plain shell
 	Task  string   // the agent's first message
+	// Label names the agent's tab instead of the agent (a role's name); Env is set in its terminal (PAL_ROLE).
+	Label string
+	Env   map[string]string
 	// Command runs in the first tab instead of a plain shell, when no agent starts there (e.g. a board).
 	Command string
 	// Replace closes a space already showing the worktree and makes it anew, e.g. when what it ran has ended.
@@ -129,6 +132,8 @@ func Open(h host.Host, dir string, t core.Target, o Options, step func(string)) 
 func spec(w core.Worktree, o Options) (host.Spec, error) {
 	first := host.Tab{Name: "shell"}
 	switch {
+	case len(o.Agent) > 0 && o.Label != "":
+		first.Name = o.Label
 	case len(o.Agent) > 0:
 		first.Name = filepath.Base(o.Agent[0])
 	case strings.TrimSpace(o.Command) != "":
@@ -138,6 +143,9 @@ func spec(w core.Worktree, o Options) (host.Spec, error) {
 		Name: filepath.Base(w.Path), Dir: w.Path,
 		Tabs:  []host.Tab{first},
 		Agent: o.Agent, Task: o.Task, NoFocus: o.NoFocus,
+	}
+	if len(o.Agent) > 0 {
+		s.Env = o.Env
 	}
 	cfg, err := core.LoadConfig(w.Path)
 	for _, t := range cfg.Tabs {

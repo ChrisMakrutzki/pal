@@ -19,14 +19,15 @@ func Builtins() []Command {
 		// spaces
 		{Name: "space new", Requires: spaces,
 			Description: "make a worktree and its space for a PR, an issue or a branch; a name no branch has yet makes a new branch",
-			Args: append([]Arg{{Name: "target", Complete: "target",
-				Description: "pr:N, issue:N, a GitHub PR or issue URL, or a branch name (new or existing)"}}, append(slices.Clone(agentFlags), baseArg)...),
-			Steps: []string{"space.open $target --agent=$agent --task=$task --model=$model --allow-dir=$allow_dir --no-focus=$no_focus --base=$base"}},
+			Args: append([]Arg{{Name: "target", Complete: "target", OptionalWith: "role",
+				Description: "pr:N, issue:N, a GitHub PR or issue URL, or a branch name (new or existing); with --role left out for the role's where"}}, append(slices.Clone(agentFlags), baseArg)...),
+			Steps: []string{"space.open $target --agent=$agent --role=$role --task=$task --model=$model --allow-dir=$allow_dir --no-focus=$no_focus --base=$base"}},
 		{Name: "space open", Requires: rex, Description: "show the space of a checkout or any folder, making it if none shows it: pick a worktree or project, or type a path (tab goes into a folder)",
-			Args: append([]Arg{{Name: "dir", Complete: "folder", Description: "a worktree or main checkout of any project, or a folder: ~/…, /… or ./…"}},
+			Args: append([]Arg{{Name: "dir", Complete: "folder", OptionalWith: "role",
+				Description: "a worktree or main checkout of any project, or a folder: ~/…, /… or ./…; with --role left out for the role's where"}},
 				append(slices.Clone(agentFlags), Arg{Name: "command", Flag: true, Description: "a new space's first tab runs this instead of a shell, e.g. a board"},
 					Arg{Name: "replace", Flag: true, Bool: true, Description: "close a space already showing the folder and make it anew"})...),
-			Steps: []string{"space.open $dir --dir --agent=$agent --task=$task --model=$model --allow-dir=$allow_dir --command=$command --replace=$replace --no-focus=$no_focus"}},
+			Steps: []string{"space.open $dir --dir --agent=$agent --role=$role --task=$task --model=$model --allow-dir=$allow_dir --command=$command --replace=$replace --no-focus=$no_focus"}},
 		of("space.list", Command{Requires: repo, Description: "list this project's worktrees: branch, and whether a space shows it"}),
 		of("space.close", Command{Requires: spaces, Description: "close a worktree's space, keeping the worktree"}),
 		of("space.remove", Command{Requires: spaces, Confirm: true, Description: "remove a worktree (and its merged branch, a squash-merged PR included) and close its space"}),
@@ -61,6 +62,9 @@ func Builtins() []Command {
 		of("claude.update", Command{Description: "upgrade claude and restart Rex's idle claudes on an older version"}),
 		of("claude.restart", Command{Requires: rex,
 			Description: "restart Rex's idle claudes on an older version (--force: every idle one; --dry-run: only list them)"}),
+
+		// roles
+		of("role.list", Command{Description: "list the role files that --role starts an agent with: name, agent, model, where, description"}),
 
 		// pal's own agent skill
 		of("skill.install", Command{}),

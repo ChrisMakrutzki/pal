@@ -46,7 +46,8 @@ type Arg struct {
 	Description string `json:"description,omitempty" toml:"description"`
 	// Complete is where its values come from: target (pr:N, issue:N or a branch), pr, issue, branch, worktree,
 	// checkout (any project's), dir (folders, browsed as typed), project, run, port, agent (a running one), agentcli
-	// (an agent program pal can start that is installed: claude, codex, pi), place or enum (Options). OptionsCommand, a shell command printing "value<TAB>detail" lines, works for any kind.
+	// (an agent program pal can start that is installed: claude, codex, pi), role (a role file), place or enum
+	// (Options). OptionsCommand, a shell command printing "value<TAB>detail" lines, works for any kind.
 	Complete       string   `json:"complete,omitempty" toml:"complete"`
 	Options        []string `json:"options,omitempty" toml:"options"`
 	OptionsCommand string   `json:"options_command,omitempty" toml:"options_command"`
@@ -62,6 +63,9 @@ type Arg struct {
 	// Repeat: a flag that may be given more than once, each time adding a value (--allow-dir /a --allow-dir /b). The
 	// values are kept joined with newlines; a step reads them with Step.List.
 	Repeat bool `json:"repeat,omitempty" toml:"repeat"`
+	// OptionalWith: a required positional argument that may be left out when the flag of this name is given, which
+	// then stands in for it (space new's target with --role, whose role says where).
+	OptionalWith string `json:"optional_with,omitempty" toml:"optional_with"`
 }
 
 // FlagName is how the argument is written as an option: --no-focus for no_focus.
@@ -342,16 +346,21 @@ func bindArgs(cmd *Command, name string, args []Arg, tokens []string, value []bo
 			v.Named[a.Name] = expand(a.Default, vars)
 		case a.Bool:
 			v.Named[a.Name] = "false"
-		case a.Optional || a.Flag:
+		case a.Optional || a.Flag || a.OptionalWith != "" && set[a.OptionalWith]:
 			v.Named[a.Name] = ""
 		default:
-			return v, &UsageError{Msg: fmt.Sprintf("%s: missing <%s> (usage: %s)", name, a.Name, usage), Command: cmd, Missing: a}
+			return v, missingArg(cmd, name, usage, a)
 		}
 	}
 	for _, a := range pos {
 		v.Positional = append(v.Positional, v.Named[a.Name])
 	}
 	return v, nil
+}
+
+// missingArg is the usage error for a required argument a with no value.
+func missingArg(cmd *Command, name, usage string, a *Arg) error {
+	return &UsageError{Msg: fmt.Sprintf("%s: missing <%s> (usage: %s)", name, a.Name, usage), Command: cmd, Missing: a}
 }
 
 func (c *Command) flag(name string) *Arg {

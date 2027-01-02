@@ -77,7 +77,7 @@ func (t Terminals) RunInTab(label, dir, command string, closeOnExit bool) error 
 			}
 		}
 	}
-	_, err = t.newWindow(label, dir, []string{kit.LoginShell(), "-lic", kit.KeepOpen(command)})
+	_, _, err = t.newWindow(label, dir, []string{kit.LoginShell(), "-lic", kit.KeepOpen(command)}, nil)
 	return err
 }
 
@@ -92,7 +92,7 @@ func (t Terminals) RunInTabID(label, dir, command string) (string, error) {
 		return "", err
 	}
 	if block == "" {
-		if block, err = t.newWindow(label, dir, nil); err != nil {
+		if _, block, err = t.newWindow(label, dir, nil, nil); err != nil {
 			return "", err
 		}
 	}
@@ -156,25 +156,30 @@ func (t Terminals) window(label string) (win, block string, err error) {
 	return "", "", nil
 }
 
-// newWindow opens an unfocused window labelled label in dir, running argv, or a shell when argv is nil.
-func (t Terminals) newWindow(label, dir string, argv []string) (string, error) {
+// newWindow opens an unfocused window labelled label in dir, running argv, or a shell when argv is nil, with env
+// (if any) in its environment. It returns the window and its block.
+func (t Terminals) newWindow(label, dir string, argv []string, env map[string]string) (win, block string, err error) {
 	opts := map[string]any{"cwd": dir}
 	if argv != nil {
 		opts["command"] = argv
 	}
+	if len(env) > 0 {
+		opts["env"] = env
+	}
 	var res struct {
+		WindowID string   `json:"window_id"`
 		BlockIDs []string `json:"block_ids"`
 	}
 	if err := rexAPI(&res, t.Session, "session.new_window", map[string]any{
 		"window_label": label, "focus": false,
 		"layout": map[string]any{"block": map[string]any{"flavor": shellFlavor, "label": label, "options": opts}},
 	}); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if len(res.BlockIDs) == 0 {
-		return "", fmt.Errorf("rex session.new_window: no block")
+		return "", "", fmt.Errorf("rex session.new_window: no block")
 	}
-	return res.BlockIDs[0], nil
+	return res.WindowID, res.BlockIDs[0], nil
 }
 
 // Process is a terminal's process state as Rex's process method reports it.

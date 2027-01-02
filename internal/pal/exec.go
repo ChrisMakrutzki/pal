@@ -48,6 +48,7 @@ type Ctx struct {
 	configErr error
 	has       map[string]bool // requirements checked so far (see unmet)
 	warned    bool            // warnIgnored wrote its warnings
+	command   *Command        // the command Run runs, for a step's usage error
 }
 
 // NewCtx is the context for dir in Rex h (nil outside Rex). It asks git where dir is and reads the project's config once; the rest
@@ -341,6 +342,8 @@ func DryRun(c *Ctx, cmd *Command, v Values) ([]StepReport, error) {
 // Run runs the command's steps in order, stopping at the first that fails.
 func Run(c *Ctx, cmd *Command, v Values, rep Reporter) ([]StepReport, error) {
 	vars := stepVars(c, cmd, v)
+	defer func(prev *Command) { c.command = prev }(c.command)
+	c.command = cmd
 	var reports []StepReport
 	for _, st := range cmd.Steps {
 		p, s, shown, err := prepare(st, vars)

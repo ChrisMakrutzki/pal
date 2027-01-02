@@ -29,6 +29,21 @@ func TestSpecFirstTab(t *testing.T) {
 	}
 }
 
+// A role's agent tab is named after the role and gets its env; without a role, no env.
+func TestSpecRole(t *testing.T) {
+	w := core.Worktree{Path: t.TempDir()}
+	s, err := spec(w, Options{Agent: []string{"claude"}, Label: "reviewer", Env: map[string]string{"PAL_ROLE": "reviewer"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Tabs[0].Name != "reviewer" || s.Env["PAL_ROLE"] != "reviewer" {
+		t.Errorf("role: tab %q, env %q", s.Tabs[0].Name, s.Env)
+	}
+	if s, _ = spec(w, Options{Agent: []string{"claude"}}); s.Tabs[0].Name != "claude" || s.Env != nil {
+		t.Errorf("no role: tab %q, env %q", s.Tabs[0].Name, s.Env)
+	}
+}
+
 // A table pal no longer reads changes nothing: the agent and the tabs' commands are as without it, and the name has
 // no mark.
 func TestSpecLegacyTable(t *testing.T) {
