@@ -59,6 +59,42 @@ Second line.
 	if r, err := parseRole("e", "/r/e.md", "---\nagent:\nmodel: # none\nwhere: ''\n---\n"); err != nil || r != (Role{Name: "e", File: "/r/e.md"}) {
 		t.Errorf("empty values: %+v, %v", r, err)
 	}
+	for _, c := range []struct {
+		line, want string
+		errs       []string // what the error names, when the line is one
+	}{
+		{line: `description: "reviews #2 PRs"`, want: "reviews #2 PRs"},
+		{line: `description: "reviews #2 PRs"   # why`, want: "reviews #2 PRs"},
+		{line: `description: 'a # b'`, want: "a # b"},
+		{line: `description: "x"# c`, want: "x"},
+		{line: `description: 'it's fine'`, want: "it's fine"},
+		{line: `description: ""`, want: ""},
+		{line: `description: plain value # comment`, want: "plain value"},
+		{line: `description: plain #tag`, want: "plain"},
+		{line: `description: a#b`, want: "a#b"},
+		{line: `description: #`, want: ""},
+		{line: `description: #1 fix`, errs: []string{"/r/x.md", "description", "#1 fix", "quote it"}},
+		{line: `description: "abc`, errs: []string{"/r/x.md", "description", "no closing"}},
+		{line: `description: "a" b`, errs: []string{"/r/x.md", "description", "no closing"}},
+		{line: `model: 'a # b`, errs: []string{"/r/x.md", "model", "no closing"}},
+	} {
+		r, err := parseRole("x", "/r/x.md", "---\n"+c.line+"\n---\n")
+		if c.errs == nil {
+			if err != nil || r.Description != c.want {
+				t.Errorf("%s: %q, %v; want %q", c.line, r.Description, err, c.want)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: no error", c.line)
+			continue
+		}
+		for _, n := range c.errs {
+			if !strings.Contains(err.Error(), n) {
+				t.Errorf("%s: error %q does not name %s", c.line, err, n)
+			}
+		}
+	}
 	for text, names := range map[string][]string{
 		"---\nagent: claude\nbody":        {"/r/x.md", "closing ---"},
 		"---\nmodle: opus\n---\n":         {"/r/x.md", `unknown key "modle"`},

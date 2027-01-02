@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 
 	"github.com/ChrisMakrutzki/pal/core"
 	"github.com/ChrisMakrutzki/pal/host"
@@ -128,9 +128,6 @@ func readRole(name, file string) (Role, error) {
 	return parseRole(name, file, string(b))
 }
 
-// comment is a value's trailing # comment.
-var comment = regexp.MustCompile(`(^|\s+)#.*$`)
-
 // parseRole reads a role file: an optional frontmatter of key: value lines between a first line --- and the next
 // ---, then the body. Errors name the file (and the key).
 func parseRole(name, file, text string) (Role, error) {
@@ -153,9 +150,9 @@ func parseRole(name, file, text string) (Role, error) {
 			if !ok || key == "" {
 				return Role{}, fmt.Errorf("%s: %q is not key: value", shown, l)
 			}
-			val = strings.TrimSpace(comment.ReplaceAllString(strings.TrimSpace(val), ""))
-			if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
-				val = val[1 : len(val)-1]
+			val, err := frontmatterValue(strings.TrimSpace(val))
+			if err != nil {
+				return Role{}, fmt.Errorf("%s: %s: %v", shown, key, err)
 			}
 			switch key {
 			case "description":
@@ -183,6 +180,36 @@ func parseRole(name, file, text string) (Role, error) {
 	}
 	r.Body = strings.Join(body, "\n")
 	return r, nil
+}
+
+// frontmatterValue is the value of a frontmatter line from raw, the trimmed text after its key's colon. A quoted
+// value ("…" or '…') is the text up to the last same quote that only a # comment or nothing follows, taken verbatim.
+// An unquoted value ends at a # after whitespace; one that starts with # is only a comment (empty) when whitespace
+// or nothing follows the #, else an error.
+func frontmatterValue(raw string) (string, error) {
+	if raw != "" && (raw[0] == '"' || raw[0] == '\'') {
+		for i := len(raw) - 1; i > 0; i-- {
+			if raw[i] != raw[0] {
+				continue
+			}
+			if rest := strings.TrimSpace(raw[i+1:]); rest == "" || strings.HasPrefix(rest, "#") {
+				return raw[1:i], nil
+			}
+		}
+		return "", fmt.Errorf("%s has no closing %c", raw, raw[0])
+	}
+	if strings.HasPrefix(raw, "#") {
+		if len(raw) == 1 || unicode.IsSpace(rune(raw[1])) {
+			return "", nil
+		}
+		return "", fmt.Errorf("value %q starts with #: quote it", raw)
+	}
+	for i := 1; i < len(raw); i++ {
+		if raw[i] == '#' && unicode.IsSpace(rune(raw[i-1])) {
+			return strings.TrimSpace(raw[:i]), nil
+		}
+	}
+	return raw, nil
 }
 
 // promptFile is where the role's body is kept for the agent to read: its name and a hash of the body, so a launch

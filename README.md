@@ -198,7 +198,7 @@ where: ~/Projects    # optional: a directory, worktree or here
 Text appended to the agent's system prompt.
 ```
 
-The frontmatter is optional, and every key in it too. An unknown key, an agent pal doesn't know or a relative `where` is an error naming the file. Everything after the closing `---` is the text.
+The frontmatter is optional, and every key in it too. An unknown key, an agent pal doesn't know or a relative `where` is an error naming the file. A `#` after whitespace starts a comment; quote a value (`"…"` or `'…'`) to keep a `#` in it, and an unquoted value that starts with `#` is an error unless it is only a comment. Everything after the closing `---` is the text.
 
 - A role alone starts its agent: `--agent`, else the role's `agent`, else the first installed of claude, codex and pi. `--model` beats the role's `model`.
 - A target on the command line beats `where`. Without one, `where: <directory>` opens (or focuses) that folder's space as `space open <directory>` does, `where: here` opens a new tab in the current space in this worktree, and `where: worktree` or no `where` needs a target, as without a role.
