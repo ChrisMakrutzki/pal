@@ -12,7 +12,7 @@ Everything Rex does by itself goes through the `rex` CLI, not pal: reading a ter
 
 Branches:
 
-- **Open a space with an agent and a task**: read [BRIEF.md](BRIEF.md) and follow it.
+- **Open a space with an agent and a task**: read [BRIEF.md](BRIEF.md) and follow it. Starting an agent with a role: see Roles below.
 - **Open a space for the user** (no task to hand over): `pal -C MAIN space new <target> --json` for a PR, issue or branch (target below); `pal space open <path> --json` for an existing worktree, checkout or any other folder. Report.
 - **Close a space, clean up worktrees**: read [CLOSE.md](CLOSE.md) and follow it.
 - **Show the user a plan or a diff** (to read, comment on, approve): read [SHOW.md](SHOW.md) and follow it.
@@ -21,6 +21,16 @@ Branches:
 - **Anything else** (dev server, update or restart Claude, a project or user command): run it as below.
 
 `MAIN` is the main checkout of the repo the current directory belongs to (first entry of `git worktree list`). Existing spaces stay as they are: no rename, no new tab in them, no branch switch in the main checkout.
+
+## Roles
+
+A role is a Markdown file whose text (after an optional frontmatter) pal appends to the agent's system prompt. The user's are `~/.config/pal/roles/<name>.md` (`$XDG_CONFIG_HOME/pal/roles` when set), a project's `.pal/roles/<name>.md` in its main checkout; the name is the file name without `.md`, and a project role replaces a user role of the same name. The frontmatter gives defaults (`agent`, `model`, `where`) and a `description`. pal ships none: no files, no roles.
+
+- List: `pal -C MAIN role list --json`. `result` is an array of `{name, description, agent, model, where, file}` (`description`, `agent`, `model` and `where` left out when empty; `[]` when there are none). A role file that fails to parse fails the whole list, with `error` naming the file.
+- Start: `pal space open --role <name> [--task …] --json` or `pal -C MAIN space new <target> --role <name> … --json`; with `--role` the dir or target may be left out for the role's `where`. `--agent claude@<name>` is `--agent claude --role <name>`; both with different roles is a usage error.
+- `where`: a directory (absolute or `~/…`) opens or focuses that folder's space as `space open <dir>` does; `here` opens a new tab in the current space, in this worktree (needs Rex); `worktree` or none needs a target, as without a role (exit 2 with `missing`). A target on the command line beats `where`.
+- Defaults: the agent is `--agent`, else the role's `agent`, else the first installed; `--model` beats the role's `model`. Only claude takes a role for now; pal refuses one for codex or pi.
+- The agent's tab is labelled with the role's name, and its terminal has `PAL_ROLE=<name>`. `pal claude restart` keeps the role, reading its file again as it is now; a role file that is gone resumes the claude without it, and the report says `role <name> dropped: …`.
 
 ## Targets
 
