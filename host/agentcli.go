@@ -12,21 +12,28 @@ import (
 // first message as an argument (claude "task", codex "task", pi "task").
 var KnownAgents = []string{"claude", "codex", "pi"}
 
-// agentOptions is how each of KnownAgents spells pal's agent options: --model and --allow-dir. "" means it has none.
-var agentOptions = map[string]struct{ model, allowDir string }{
-	"claude": {"--model", "--add-dir"},
-	"codex":  {"--model", "--add-dir"},
-	"pi":     {"--model", ""},
+// agentOptions is how each of KnownAgents spells pal's agent options: --model, --allow-dir and a role's prompt file
+// (appended to the agent's system prompt). "" means it has none. pi's role would be "--append-system-prompt" (it
+// takes a file too) and codex's "-c developer_instructions=…" (the text itself); until they are tested, a role needs
+// claude.
+var agentOptions = map[string]struct{ model, allowDir, role string }{
+	"claude": {"--model", "--add-dir", "--append-system-prompt-file"},
+	"codex":  {"--model", "--add-dir", ""},
+	"pi":     {"--model", "", ""},
 }
 
-// AgentFlags are the words that give agent (a KnownAgents name) the model and the directories dirs, in its own
-// spelling: claude --model M --add-dir D. It refuses an option the agent has no equivalent for.
-func AgentFlags(agent, model string, dirs []string) ([]string, error) {
-	if model == "" && len(dirs) == 0 {
+// AgentFlags are the words that give agent (a KnownAgents name) the model, the directories dirs and the role prompt
+// file roleFile, in its own spelling: claude --model M --add-dir D --append-system-prompt-file F. It refuses an
+// option the agent has no equivalent for.
+func AgentFlags(agent, model string, dirs []string, roleFile string) ([]string, error) {
+	if model == "" && len(dirs) == 0 && roleFile == "" {
 		return nil, nil
 	}
 	o, ok := agentOptions[agent]
 	if !ok {
+		if model == "" && len(dirs) == 0 {
+			return nil, fmt.Errorf("role needs claude for now (%s has none)", agent)
+		}
 		return nil, fmt.Errorf("pal knows no options for %s: --model and --allow-dir work with %s", agent, strings.Join(KnownAgents, ", "))
 	}
 	var out []string
@@ -41,6 +48,12 @@ func AgentFlags(agent, model string, dirs []string) ([]string, error) {
 			return nil, fmt.Errorf("%s has no option for --allow-dir", agent)
 		}
 		out = append(out, o.allowDir, d)
+	}
+	if roleFile != "" {
+		if o.role == "" {
+			return nil, fmt.Errorf("role needs claude for now (%s has none)", agent)
+		}
+		out = append(out, o.role, roleFile)
 	}
 	return out, nil
 }

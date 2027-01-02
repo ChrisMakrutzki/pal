@@ -99,14 +99,20 @@ func (r *Host) Find(dir string) (string, error) {
 }
 
 func (r *Host) Create(s host.Spec) (string, error) {
-	block := func(label string) map[string]any {
-		return map[string]any{"block": map[string]any{
-			"flavor": shellFlavor, "label": label, "options": map[string]any{"cwd": s.Dir},
-		}}
+	block := func(label string, env map[string]string) map[string]any {
+		opts := map[string]any{"cwd": s.Dir}
+		if len(env) > 0 {
+			opts["env"] = env // kept with the terminal, so a restart of Rex sets it again
+		}
+		return map[string]any{"block": map[string]any{"flavor": shellFlavor, "label": label, "options": opts}}
 	}
 	var windows []map[string]any
-	for _, t := range s.Tabs {
-		windows = append(windows, map[string]any{"window_label": t.Name, "layout": block(t.Name)})
+	for i, t := range s.Tabs {
+		var env map[string]string
+		if i == 0 {
+			env = s.Env
+		}
+		windows = append(windows, map[string]any{"window_label": t.Name, "layout": block(t.Name, env)})
 	}
 	req, _ := json.Marshal(map[string]any{"label": s.Name, "initial_windows": windows})
 	var res struct {
@@ -161,6 +167,27 @@ func (r *Host) Create(s host.Spec) (string, error) {
 		return res.ID, nil
 	}
 	return res.ID, r.Focus(res.ID)
+}
+
+// NewTab opens a new window in the session pal runs in, even when one has that label, and types command into its
+// shell.
+func (r *Host) NewTab(label, dir, command string, env map[string]string, noFocus bool) (string, error) {
+	if r.session == "" {
+		return "", fmt.Errorf("no Rex session to run in: run pal in a Rex terminal")
+	}
+	t := Terminals{Session: r.session}
+	win, block, err := t.newWindow(label, dir, nil, env)
+	if err != nil {
+		return "", err
+	}
+	if err := rexWrite(r.session, block, command+"\n"); err != nil {
+		return "", err
+	}
+	id, err := sessionID(r.session)
+	if err != nil || noFocus {
+		return id, err
+	}
+	return id, rexSelect(id, win)
 }
 
 // Focus shows the session in the Rex app: the one showing this terminal's session, else every connected app.

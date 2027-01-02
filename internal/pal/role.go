@@ -1,0 +1,193 @@
+package pal
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/ChrisMakrutzki/pal/core"
+	"github.com/ChrisMakrutzki/pal/host"
+)
+
+// Role is a role file: Markdown whose frontmatter gives defaults for the agent, and whose body pal appends to the
+// agent's system prompt. The name is the file's without .md.
+type Role struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Agent       string `json:"agent,omitempty"` // one of host.KnownAgents
+	Model       string `json:"model,omitempty"`
+	Where       string `json:"where,omitempty"` // worktree, here, or a directory (absolute or ~/…)
+	File        string `json:"file"`            // the file it was read from
+	Body        string `json:"-"`
+}
+
+func init() {
+	primitives["role.list"] = Primitive{Name: "role.list", Shows: true, Reads: true, Run: roleList,
+		Description: "the role files (the user's, and the project's, which replace the user's of the same name): name, agent, model, where, description"}
+}
+
+// roleDirs are where role files live: the user's folder, then the project's (in the main checkout, which every
+// worktree links to) inside a repository.
+func (c *Ctx) roleDirs() []string {
+	dirs := []string{filepath.Join(filepath.Dir(UserDir()), "roles")}
+	if c.Repo {
+		dirs = append(dirs, filepath.Join(c.Main, core.ConfigDir, "roles"))
+	}
+	return dirs
+}
+
+// roleFiles maps each role's name to its file, a project's replacing the user's of the same name. Missing folders
+// have no roles.
+func (c *Ctx) roleFiles() map[string]string {
+	out := map[string]string{}
+	for _, dir := range c.roleDirs() {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			name, ok := strings.CutSuffix(e.Name(), ".md")
+			if !ok || name == "" || e.IsDir() {
+				continue
+			}
+			out[name] = filepath.Join(dir, e.Name())
+		}
+	}
+	return out
+}
+
+// findRole is the role name, read from its file; no other role file is read.
+func (c *Ctx) findRole(name string) (Role, error) {
+	f, ok := c.roleFiles()[name]
+	if !ok {
+		var dirs []string
+		for _, d := range c.roleDirs() {
+			dirs = append(dirs, core.ShortPath(d))
+		}
+		return Role{}, fmt.Errorf("no role %s: roles are in %s", name, strings.Join(dirs, " and "))
+	}
+	return readRole(name, f)
+}
+
+// roles are every role, sorted by name; the first file that fails to read fails them all.
+func (c *Ctx) roles() ([]Role, error) {
+	files := c.roleFiles()
+	var names []string
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var out []Role
+	for _, n := range names {
+		r, err := readRole(n, files[n])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func readRole(name, file string) (Role, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return Role{}, err
+	}
+	return parseRole(name, file, string(b))
+}
+
+// comment is a value's trailing # comment.
+var comment = regexp.MustCompile(`(^|\s+)#.*$`)
+
+// parseRole reads a role file: an optional frontmatter of key: value lines between a first line --- and the next
+// ---, then the body. Errors name the file (and the key).
+func parseRole(name, file, text string) (Role, error) {
+	r := Role{Name: name, File: file}
+	shown := core.ShortPath(file)
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	body := lines
+	if strings.TrimSpace(lines[0]) == "---" {
+		end := slices.IndexFunc(lines[1:], func(l string) bool { return strings.TrimSpace(l) == "---" })
+		if end < 0 {
+			return Role{}, fmt.Errorf("%s: frontmatter has no closing ---", shown)
+		}
+		for _, l := range lines[1 : end+1] {
+			l = strings.TrimSpace(l)
+			if l == "" || strings.HasPrefix(l, "#") {
+				continue
+			}
+			key, val, ok := strings.Cut(l, ":")
+			key = strings.TrimSpace(key)
+			if !ok || key == "" {
+				return Role{}, fmt.Errorf("%s: %q is not key: value", shown, l)
+			}
+			val = strings.TrimSpace(comment.ReplaceAllString(strings.TrimSpace(val), ""))
+			if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
+				val = val[1 : len(val)-1]
+			}
+			switch key {
+			case "description":
+				r.Description = val
+			case "agent":
+				if val != "" && !slices.Contains(host.KnownAgents, val) {
+					return Role{}, fmt.Errorf("%s: agent %q: one of %s", shown, val, strings.Join(host.KnownAgents, ", "))
+				}
+				r.Agent = val
+			case "model":
+				r.Model = val
+			case "where":
+				if val != "" && val != "worktree" && val != "here" && val != "~" && !strings.HasPrefix(val, "~/") && !filepath.IsAbs(val) {
+					return Role{}, fmt.Errorf("%s: where %q: worktree, here, or a directory written absolute or ~/…", shown, val)
+				}
+				r.Where = val
+			default:
+				return Role{}, fmt.Errorf("%s: unknown key %q", shown, key)
+			}
+		}
+		body = lines[end+2:]
+	}
+	for len(body) > 0 && strings.TrimSpace(body[0]) == "" {
+		body = body[1:]
+	}
+	r.Body = strings.Join(body, "\n")
+	return r, nil
+}
+
+// promptFile is where the role's body is kept for the agent to read: its name and a hash of the body, so a launch
+// of another same-named role's body doesn't replace it while an agent reads it.
+func (r Role) promptFile() string {
+	sum := sha256.Sum256([]byte(r.Body))
+	return core.StatePath("wtspace", "roles", r.Name+"-"+hex.EncodeToString(sum[:4])+".md")
+}
+
+// writePromptFile writes the body to promptFile and returns its path.
+func (r Role) writePromptFile() (string, error) {
+	f := r.promptFile()
+	return f, core.WriteFile(f, []byte(r.Body))
+}
+
+// RoleList is what role.list reports.
+type RoleList []Role
+
+func (l RoleList) Text() string {
+	if len(l) == 0 {
+		return "no roles"
+	}
+	return table(func(w *tabwriter.Writer) {
+		for _, r := range l {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.Name, r.Agent, r.Model, r.Where, r.Description)
+		}
+	})
+}
+
+func roleList(c *Ctx, s *Step) (any, error) {
+	rs, err := c.roles()
+	if err != nil {
+		return nil, err
+	}
+	return append(RoleList{}, rs...), nil
+}

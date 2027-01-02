@@ -8,6 +8,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ChrisMakrutzki/pal/host"
+	"github.com/ChrisMakrutzki/pal/space"
 )
 
 // fakeAgents puts programs named names, and nothing else, on PATH for the test: the agents it has installed.
@@ -137,7 +140,7 @@ func TestBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"target": "pr:1", "agent": "claude", "task": "", "model": "", "allow_dir": "", "no_focus": "true", "base": ""}
+	want := map[string]string{"target": "pr:1", "agent": "claude", "task": "", "model": "", "allow_dir": "", "no_focus": "true", "base": "", "role": ""}
 	if !reflect.DeepEqual(v.Named, want) || !reflect.DeepEqual(v.Positional, []string{"pr:1"}) {
 		t.Errorf("Bind = %v %q", v.Named, v.Positional)
 	}
@@ -190,7 +193,7 @@ func TestEnum(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	if got := find(t, "space new").Usage(); got != "space new <target> [--agent <agent>] [--task <task>] [--model <model>] [--allow-dir <allow-dir>…] [--no-focus] [--base <base>]" {
+	if got := find(t, "space new").Usage(); got != "space new <target> [--agent <agent>] [--role <role>] [--task <task>] [--model <model>] [--allow-dir <allow-dir>…] [--no-focus] [--base <base>]" {
 		t.Errorf("Usage = %s", got)
 	}
 }
@@ -226,13 +229,32 @@ func TestAgentCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	os.Mkdir(filepath.Join(home, "notes"), 0o755)
+	roles := userRoles(t)
+	writeFile(t, filepath.Join(roles, "rev.md"), "---\nagent: claude\nmodel: opus\n---\nReview.\n")
+	writeFile(t, filepath.Join(roles, "plain.md"), "Just text.\n")
+	writeFile(t, filepath.Join(roles, "pirole.md"), "---\nagent: pi\n---\nx\n")
 	cmd := func(step string) ([]string, error) {
 		t.Helper()
 		_, s, _, err := prepare(step, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return c.agentCommand(s.Str("agent"), s)
+		var role *Role
+		if n := s.Str("role"); n != "" {
+			r, err := c.findRole(n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			role = &r
+		}
+		return c.agentCommand(s.Str("agent"), s, role)
+	}
+	prompt := func(name string) string {
+		r, err := c.findRole(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.promptFile()
 	}
 	for _, tc := range []struct {
 		step string
@@ -245,6 +267,10 @@ func TestAgentCommand(t *testing.T) {
 		{"space.open t --agent 'claude --verbose' --model opus", []string{"claude", "--verbose", "--model", "opus"}},
 		{"space.open t --agent pi --model x", []string{"pi", "--model", "x"}},
 		{"space.open t --agent claude", []string{"claude"}},
+		{"space.open t --role rev", []string{"claude", "--model", "opus", "--append-system-prompt-file", prompt("rev")}},
+		{"space.open t --role rev --agent 'claude --verbose' --model sonnet --allow-dir " + tmp,
+			[]string{"claude", "--verbose", "--model", "sonnet", "--add-dir", tmp, "--append-system-prompt-file", prompt("rev")}},
+		{"space.open t --role plain", []string{"claude", "--append-system-prompt-file", prompt("plain")}},
 	} {
 		if got, err := cmd(tc.step); err != nil || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %q, %v; want %q", tc.step, got, err, tc.want)
@@ -256,7 +282,18 @@ func TestAgentCommand(t *testing.T) {
 	if _, err := cmd("space.open t --agent pi --allow-dir " + tmp); err == nil || !strings.Contains(err.Error(), "pi has no option for --allow-dir") {
 		t.Errorf("pi --allow-dir: %v", err)
 	}
+	for _, step := range []string{"space.open t --role pirole", "space.open t --role rev --agent codex"} {
+		if _, err := cmd(step); err == nil || !strings.Contains(err.Error(), "role needs claude for now") {
+			t.Errorf("%s: %v", step, err)
+		}
+	}
+	if b, err := os.ReadFile(prompt("rev")); err != nil || string(b) != "Review.\n" {
+		t.Errorf("rev's prompt file: %q, %v", b, err)
+	}
 	fakeAgents(t, "codex")
+	if _, err := cmd("space.open t --role rev"); err == nil || !strings.Contains(err.Error(), "must be an installed agent") {
+		t.Errorf("role's claude not installed: %v", err)
+	}
 	if got, err := cmd("space.open t --allow-dir " + tmp); err != nil || !reflect.DeepEqual(got, []string{"codex", "--add-dir", tmp}) {
 		t.Errorf("default codex: %q, %v", got, err)
 	}
@@ -264,12 +301,14 @@ func TestAgentCommand(t *testing.T) {
 
 // space.open refuses --model or --allow-dir that no agent would get, before making anything.
 func TestSpaceOpenAgentOptionsNeedAgent(t *testing.T) {
-	fakeAgents(t, "pi")
+	fakeAgents(t, "pi", "claude")
+	writeFile(t, filepath.Join(userRoles(t), "r.md"), "be r")
 	c := ctx(t)
 	for step, want := range map[string]string{
 		"space.open new:x --model x":                "--model and --allow-dir need --agent or --task",
 		"space.open new:x --allow-dir /":            "--model and --allow-dir need --agent or --task",
 		"space.open new:x --agent pi --allow-dir /": "pi has no option for --allow-dir",
+		"space.open new:x --role r --model m":       "not in a git repository", // a role starts its agent: no need for --agent
 	} {
 		_, s, _, err := prepare(step, map[string]string{})
 		if err != nil {
@@ -507,5 +546,103 @@ func TestOf(t *testing.T) {
 	c := of("run.logs", Command{})
 	if c.Name != "run logs" || c.Steps[0] != "run.logs $config --lines=$lines" || c.Usage() != "run logs <config> [--lines <lines>]" {
 		t.Errorf("%q %q %q", c.Name, c.Steps[0], c.Usage())
+	}
+}
+
+// openFake is Rex recording the spaces space.open makes and the tabs it opens here.
+type openFake struct {
+	host.App
+	created []host.Spec
+	tabs    []string
+	env     map[string]string
+}
+
+func (f *openFake) Find(string) (string, error) { return "", nil }
+func (f *openFake) Create(s host.Spec) (string, error) {
+	f.created = append(f.created, s)
+	return "s1", nil
+}
+func (f *openFake) NewTab(label, dir, command string, env map[string]string, noFocus bool) (string, error) {
+	f.tabs, f.env = append(f.tabs, label+" "+dir+" "+command), env
+	return "here", nil
+}
+
+// A role's where says where its agent opens when the command line has no target; a target given wins.
+func TestSpaceOpenWhere(t *testing.T) {
+	fakeAgents(t, "claude")
+	roles := userRoles(t)
+	dirA, dirB := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(roles, "dirrole.md"), "---\nwhere: "+dirA+"\n---\nx")
+	writeFile(t, filepath.Join(roles, "gone.md"), "---\nwhere: /no/such/dir\n---\nx")
+	writeFile(t, filepath.Join(roles, "wt.md"), "---\nwhere: worktree\n---\nx")
+	writeFile(t, filepath.Join(roles, "unset.md"), "x")
+	writeFile(t, filepath.Join(roles, "hererole.md"), "---\nwhere: here\n---\nx")
+	c := ctx(t)
+	f := &openFake{}
+	c.Host = f
+	open := func(step string) (any, error) {
+		t.Helper()
+		_, s, _, err := prepare(step, map[string]string{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return spaceOpen(c, s)
+	}
+	for step, want := range map[string]string{
+		"space.open --dir --role dirrole":              dirA,
+		"space.open " + dirB + " --dir --role dirrole": dirB,
+		"space.open " + dirB + " --dir --role gone":    dirB,
+	} {
+		f.created = nil
+		if _, err := open(step); err != nil || len(f.created) != 1 || f.created[0].Dir != want {
+			t.Errorf("%s: %v, made %+v; want a space for %s", step, err, f.created, want)
+			continue
+		}
+		if sp := f.created[0]; sp.Tabs[0].Name != strings.Fields(step)[len(strings.Fields(step))-1] || sp.Env["PAL_ROLE"] == "" {
+			t.Errorf("%s: first tab %q, env %q", step, sp.Tabs[0].Name, sp.Env)
+		}
+	}
+	if _, err := open("space.open --dir --role gone"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Errorf("where a missing directory: %v", err)
+	}
+	for _, step := range []string{"space.open --role wt", "space.open --role unset"} {
+		var ue *UsageError
+		if _, err := open(step); !errors.As(err, &ue) || !strings.Contains(err.Error(), "space.open: missing <target>") {
+			t.Errorf("%s: %v; want the missing target", step, err)
+		}
+	}
+	for _, step := range []string{"space.open --dir --role dirrole --base main", "space.open --role hererole --base main"} {
+		if _, err := open(step); err == nil || !strings.Contains(err.Error(), "--base: only for a new branch") {
+			t.Errorf("%s: %v", step, err)
+		}
+	}
+
+	// through the command: the command's own usage error, as without a role
+	cmd := find(t, "space open")
+	var ue *UsageError
+	if _, err := cmd.Bind(nil, c.Vars); !errors.As(err, &ue) || ue.Missing == nil || ue.Missing.Name != "dir" {
+		t.Errorf("no role, no dir: %v", err)
+	}
+	v, err := cmd.Bind([]string{"--role", "wt"}, c.Vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(c, cmd, v, nopReporter{}); !errors.As(err, &ue) || ue.Missing == nil || ue.Missing.Name != "dir" ||
+		!strings.HasPrefix(err.Error(), "space open: missing <dir> (usage: space open <dir>") {
+		t.Errorf("role without where: %v", err)
+	}
+	if v, err = find(t, "space new").Bind([]string{"--role", "hererole"}, c.Vars); err != nil {
+		t.Fatalf("space new --role without a target: %v", err)
+	}
+
+	// here: a new tab in this space, in this worktree, with the agent typed and PAL_ROLE set
+	f.created = nil
+	r, err := open("space.open --role hererole --task hi")
+	if err != nil || len(f.created) != 0 || len(f.tabs) != 1 || r.(space.Result).SpaceID != "here" {
+		t.Fatalf("here: %+v, %v; made %+v, tabs %q", r, err, f.created, f.tabs)
+	}
+	if tab := f.tabs[0]; !strings.HasPrefix(tab, "hererole "+c.Worktree+" claude --append-system-prompt-file ") ||
+		!strings.Contains(tab, `"$(cat `) || f.env["PAL_ROLE"] != "hererole" {
+		t.Errorf("here: tab %q, env %q", tab, f.env)
 	}
 }

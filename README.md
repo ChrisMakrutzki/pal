@@ -131,6 +131,7 @@ The agent runs these commands. The [agent skill](#the-agent-skill) tells the age
 | `go` | jump to a terminal, with agents that need you listed first |
 | `diff show`, `doc show` | a diff or a Markdown file beside the terminal, to comment on and approve |
 | `claude update`, `claude restart` | upgrade Claude Code and restart the idle agents that run an older version; `claude restart --force` restarts every idle one, e.g. after a skill, plugin, settings or CLAUDE.md change (busy ones are still skipped) |
+| `role list` | the [roles](#roles) that `space new --role` and `space open --role` start an agent with |
 | `skill install`, `skill show` | install the agent skill, or print it |
 
 Every command takes `--json` for scripts and agents, `--dry-run` to print its steps without running them, and `-C <dir>` to work in another directory. The exit status is 0 when it worked, 1 when a step failed and 2 for a usage error.
@@ -180,6 +181,32 @@ description = "the PR to review"
 ```
 
 [`skill/COMMANDS.md`](skill/COMMANDS.md) is the full reference for arguments, completions, step variables, `port_file` and the prompt's `[[keys]]`.
+
+### Roles
+
+A role is a Markdown file whose text pal appends to an agent's system prompt. `pal space new --role <name>` and `pal space open --role <name>` start the role's agent with it. pal ships no roles, and without role files nothing changes.
+
+Roles for every project go in `~/.config/pal/roles/<name>.md` (or `$XDG_CONFIG_HOME/pal/roles`), roles for one project in `.pal/roles/<name>.md` of its main checkout. The file name without `.md` is the role's name, and a project role replaces a user role of the same name.
+
+```markdown
+---
+description: one line, shown in lists and completions
+agent: claude        # optional default agent; --agent overrides it
+model: opus          # optional default model; --model overrides it
+where: ~/Projects    # optional: a directory, worktree or here
+---
+Text appended to the agent's system prompt.
+```
+
+The frontmatter is optional, and every key in it too. An unknown key, an agent pal doesn't know or a relative `where` is an error naming the file. Everything after the closing `---` is the text.
+
+- A role alone starts its agent: `--agent`, else the role's `agent`, else the first installed of claude, codex and pi. `--model` beats the role's `model`.
+- A target on the command line beats `where`. Without one, `where: <directory>` opens (or focuses) that folder's space as `space open <directory>` does, `where: here` opens a new tab in the current space in this worktree, and `where: worktree` or no `where` needs a target, as without a role.
+- The agent's tab is labelled with the role's name, and its terminal has `PAL_ROLE=<name>` in its environment.
+- Only claude takes a role for now (`--append-system-prompt-file`); pal refuses one for codex or pi.
+- `pal claude restart` resumes a role's claude without its role text.
+
+`pal role list` lists the roles with their agent, model, where and description, and `--json` adds each one's file. [`examples/roles/reviewer.md`](examples/roles/reviewer.md) is an example.
 
 ## The agent skill
 
