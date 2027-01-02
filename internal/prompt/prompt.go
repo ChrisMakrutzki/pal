@@ -57,9 +57,10 @@ type row struct {
 	label  string
 	detail string
 	cmd    *pal.Command
-	of     string // a value's kind (pal.Candidate.Kind): what its row actions are
-	pinned bool   // stays first (pal.Candidate.Pinned)
-	tier   int    // how well it fits what was typed (see tier)
+	role   *pal.Role // a role's row: cmd is the space open or space new its line runs
+	of     string    // a value's kind (pal.Candidate.Kind): what its row actions are
+	pinned bool      // stays first (pal.Candidate.Pinned)
+	tier   int       // how well it fits what was typed (see tier)
 }
 
 // rowActions are the selected row's actions that this directory can run (pal.Action, by the kind of its value).
@@ -145,6 +146,7 @@ type model struct {
 	rows    []row
 	st      state
 	cache   map[string][]pal.Candidate
+	roles   map[string][]pal.Role // the roles that read, by directory: read once
 	loading map[string]bool
 	errs    map[string]error
 	recent  []string
@@ -344,8 +346,14 @@ func (m *model) update() tea.Cmd {
 				cmds = append(cmds, row{kind: "command", insert: c.Name + " ", label: c.Name, detail: c.Description, cmd: &c, tier: t})
 			}
 		}
+		cmds = append(cmds, m.roleRows(typed)...)
 		// the best fit first, among equals the most used
-		m.byUse(cmds, func(r row) string { return cmdKey(r.cmd.Name) })
+		m.byUse(cmds, func(r row) string {
+			if r.role != nil {
+				return valKey(r.cmd.Name, "role", r.role.Name)
+			}
+			return cmdKey(r.cmd.Name)
+		})
 		sort.SliceStable(cmds, func(i, j int) bool { return cmds[i].tier > cmds[j].tier })
 		// a command that asks first (it removes or stops something) is no first guess unless it is typed in full:
 		// the best of the others that fit as well goes before it, so two letters and enter never land on a removal
@@ -437,6 +445,49 @@ func (m *model) update() tea.Cmd {
 	}
 	m.sel = min(m.sel, max(len(m.rows)-1, 0))
 	return cmd
+}
+
+// roleRows are a row per role that fits typed, where its command is available: one that opens where its role says
+// runs space open --role at once; one that needs a target fills space new --role, and the target is picked next.
+func (m *model) roleRows(typed string) []row {
+	if m.roles == nil {
+		m.roles = map[string][]pal.Role{}
+	}
+	roles, ok := m.roles[m.c.Dir]
+	if !ok {
+		roles = m.c.Roles()
+		m.roles[m.c.Dir] = roles
+	}
+	var out []row
+	for _, r := range roles {
+		r := r
+		line := "space open --role " + quote(r.Name)
+		if r.NeedsTarget() {
+			line = "space new --role " + quote(r.Name) + " "
+		}
+		cmd, _, err := m.reg.Match(strings.Fields(line)[:2])
+		if err != nil {
+			continue
+		}
+		if t := tier(r.Name, r.Description, typed); t != tierNone {
+			out = append(out, row{kind: "command", insert: line, label: r.Name, detail: roleDetail(r), cmd: cmd, role: &r, tier: t})
+		}
+	}
+	return out
+}
+
+// roleDetail is a role row's description, then the agent and model the role sets: steers all spaces (claude, opus).
+func roleDetail(r pal.Role) string {
+	var sets []string
+	for _, f := range []string{r.Agent, r.Model} {
+		if f != "" {
+			sets = append(sets, f)
+		}
+	}
+	if len(sets) == 0 {
+		return r.Description
+	}
+	return strings.TrimSpace(r.Description + " (" + strings.Join(sets, ", ") + ")")
 }
 
 // newBranchRow offers what was typed as a branch name: a new branch, unless a branch has that name (space new
@@ -581,9 +632,13 @@ func (m *model) submit(picked bool) tea.Cmd {
 		return nil
 	}
 	if !whole && m.unfinished(picked) {
-		flag := picked && m.rows[m.sel].kind == "flag"
-		m.accept(m.rows[m.sel])
-		if c := m.update(); c != nil || flag { // a flag picked from the list may want a value: the next enter runs
+		r := m.rows[m.sel]
+		m.accept(r)
+		c := m.update()
+		switch {
+		case r.role != nil && !r.role.NeedsTarget(): // runs as it stands: the role says where
+		case c != nil || picked && r.kind == "flag" || r.role != nil:
+			// a flag picked from the list may want a value, a role's space new its target: the next enter runs
 			return c
 		}
 	}

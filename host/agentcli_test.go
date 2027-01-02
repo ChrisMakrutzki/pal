@@ -85,3 +85,11 @@ func TestAgentFlags(t *testing.T) {
 		t.Errorf("agentOptions has agents KnownAgents lacks")
 	}
 }
+
+func TestTakesRole(t *testing.T) {
+	for agent, want := range map[string]bool{"claude": true, "codex": false, "pi": false, "aider": false, "": false} {
+		if got := TakesRole(agent); got != want {
+			t.Errorf("TakesRole(%q) = %v, want %v", agent, got, want)
+		}
+	}
+}

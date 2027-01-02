@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -129,22 +130,30 @@ func init() {
 			{Key: "ctrl+x", Name: "stop", Command: "run stop $value"}, {Key: "ctrl+l", Name: "logs", Command: "run logs $value"}}},
 		"port":  {List: func(c *Ctx, a Arg) ([]Candidate, error) { return portCandidates(c) }, Actions: []Action{{Key: "ctrl+x", Name: "stop", Command: "port stop $value"}}},
 		"place": {List: func(c *Ctx, a Arg) ([]Candidate, error) { return places(c) }},
-		"agentcli": {List: func(c *Ctx, a Arg) ([]Candidate, error) { // the agents pal can start that are installed
+		// the agents pal can start that are installed, then agent@role for each that takes a role and each role
+		"agentcli": {List: func(c *Ctx, a Arg) ([]Candidate, error) {
 			var out []Candidate
-			for _, n := range host.InstalledAgents() {
+			agents := host.InstalledAgents()
+			for _, n := range agents {
 				out = append(out, Candidate{Value: n})
+			}
+			if !slices.ContainsFunc(agents, host.TakesRole) {
+				return out, nil
+			}
+			for _, r := range c.Roles() {
+				for _, n := range agents {
+					if host.TakesRole(n) {
+						out = append(out, Candidate{Value: n + "@" + r.Name, Detail: r.Description})
+					}
+				}
 			}
 			return out, nil
 		}},
 		"role": {List: func(c *Ctx, a Arg) ([]Candidate, error) { // the role files that read, with their descriptions
 			var out []Candidate
-			files := c.roleFiles()
-			for n, f := range files {
-				if r, err := readRole(n, f); err == nil {
-					out = append(out, Candidate{Value: r.Name, Detail: r.Description})
-				}
+			for _, r := range c.Roles() {
+				out = append(out, Candidate{Value: r.Name, Detail: r.Description})
 			}
-			sort.Slice(out, func(i, j int) bool { return out[i].Value < out[j].Value })
 			return out, nil
 		}},
 		"enum": {List: func(c *Ctx, a Arg) ([]Candidate, error) {

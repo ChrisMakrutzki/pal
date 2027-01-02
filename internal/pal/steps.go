@@ -30,7 +30,7 @@ var (
 	allowDir  = Arg{Name: "allow_dir", Flag: true, Repeat: true, Complete: "dir",
 		Description: "a folder outside the worktree the agent may use (repeatable), passed in the agent's own spelling"}
 	agentFlags = []Arg{
-		{Name: "agent", Flag: true, Complete: "agentcli", Command: true, Description: "start this agent in the first tab: claude, codex or pi, whichever are installed"},
+		{Name: "agent", Flag: true, Complete: "agentcli", Command: true, Description: "start this agent in the first tab: claude, codex or pi, whichever are installed; <agent>@<role> (claude@reviewer) also gives --role"},
 		{Name: "role", Flag: true, Complete: "role",
 			Description: "start the agent with this role file's text appended to its system prompt, its agent, model and where as defaults (see pal role list)"},
 		{Name: "task", Flag: true, Description: "the agent's first message (without --agent: the first installed of claude, codex and pi)"},

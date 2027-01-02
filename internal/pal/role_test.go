@@ -2,10 +2,14 @@ package pal
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ChrisMakrutzki/pal/host"
 )
 
 func writeFile(t *testing.T, path, text string) {
@@ -165,5 +169,114 @@ func TestExampleRoles(t *testing.T) {
 		if _, err := readRole(strings.TrimSuffix(filepath.Base(f), ".md"), f); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// --agent offers <agent>@<role> for each installed agent that takes a role, after the agents.
+func TestAgentRoleCandidates(t *testing.T) {
+	fakeAgents(t, "claude", "codex")
+	roles := userRoles(t)
+	c := ctx(t)
+	agent := Arg{Complete: "agentcli"}
+	if cands, err := Complete(c, agent); err != nil || !reflect.DeepEqual(cands, []Candidate{{Value: "claude"}, {Value: "codex"}}) {
+		t.Errorf("no roles: %+v, %v", cands, err)
+	}
+	writeFile(t, filepath.Join(roles, "reviewer.md"), "---\ndescription: reviews\n---\nx")
+	writeFile(t, filepath.Join(roles, "foreman.md"), "---\ndescription: steers\n---\nx")
+	writeFile(t, filepath.Join(roles, "broken.md"), "---\nnope: x\n---\n")
+	want := []Candidate{{Value: "claude"}, {Value: "codex"}, {Value: "claude@foreman", Detail: "steers"}, {Value: "claude@reviewer", Detail: "reviews"}}
+	if cands, err := Complete(c, agent); err != nil || !reflect.DeepEqual(cands, want) {
+		t.Errorf("roles: %+v, %v; want %+v", cands, err, want)
+	}
+	fakeAgents(t, "codex", "pi") // no agent that takes a role
+	if cands, err := Complete(c, agent); err != nil || !reflect.DeepEqual(cands, []Candidate{{Value: "codex"}, {Value: "pi"}}) {
+		t.Errorf("without claude: %+v, %v", cands, err)
+	}
+}
+
+// --agent <agent>@<role> is --agent <agent> --role <role>.
+func TestBindAgentRole(t *testing.T) {
+	fakeAgents(t, "claude", "codex")
+	writeFile(t, filepath.Join(userRoles(t), "reviewer.md"), "---\nwhere: here\n---\nx")
+	for _, name := range []string{"space open", "space new"} {
+		cmd := find(t, name)
+		for _, tc := range []struct {
+			args        []string
+			agent, role string
+		}{
+			{[]string{"--agent", "claude@foreman"}, "claude", "foreman"},
+			{[]string{"--agent", "claude@foreman --verbose"}, "claude --verbose", "foreman"},
+			{[]string{"--agent=claude@foreman", "--role", "foreman"}, "claude", "foreman"},
+			{[]string{"--role", "foreman", "--agent", "claude@foreman"}, "claude", "foreman"},
+		} {
+			v, err := cmd.Bind(tc.args, nil)
+			if err != nil || v.Named["agent"] != tc.agent || v.Named["role"] != tc.role {
+				t.Errorf("%s %q: agent %q, role %q, %v", name, tc.args, v.Named["agent"], v.Named["role"], err)
+			}
+		}
+		for args, want := range map[string]string{
+			"--agent claude@foreman --role reviewer": "conflict",
+			"--agent @foreman":                       "<agent>@<role>",
+			"--agent claude@":                        "<agent>@<role>",
+			"--agent codex@reviewer":                 "--role reviewer: role needs claude for now (codex has none)",
+			"--agent pi@reviewer":                    "must be an installed agent",
+		} {
+			var ue *UsageError
+			if _, err := cmd.Bind(strings.Fields(args), nil); !errors.As(err, &ue) || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s %s: %v; want a usage error with %q", name, args, err, want)
+			}
+		}
+	}
+
+	// an unknown role: the step's own error, and nothing opens
+	c := ctx(t)
+	f := &openFake{}
+	c.Host = f
+	cmd := find(t, "space open")
+	v, err := cmd.Bind([]string{"--agent", "claude@nope"}, c.Vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(c, cmd, v, nopReporter{}); err == nil || !strings.Contains(err.Error(), "no role nope") || len(f.created)+len(f.tabs) != 0 {
+		t.Errorf("unknown role: %v; made %+v, tabs %q", err, f.created, f.tabs)
+	}
+
+	// a command with an agentcli argument and no role
+	own := &Command{Name: "mine", Steps: []string{"sh true"}, Args: []Arg{{Name: "agent", Flag: true, Complete: "agentcli", Command: true}}}
+	var ue *UsageError
+	if _, err := own.Bind([]string{"--agent", "claude@reviewer"}, nil); !errors.As(err, &ue) || !strings.Contains(err.Error(), "no --role") {
+		t.Errorf("no role flag: %v", err)
+	}
+}
+
+// space open --agent claude@<role> opens what space open --role <role> opens.
+func TestSpaceOpenAgentRole(t *testing.T) {
+	fakeAgents(t, "claude")
+	roles := userRoles(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(roles, "foreman.md"), "---\nmodel: opus\nwhere: "+dir+"\n---\nSteer.\n")
+	cmd := find(t, "space open")
+	open := func(args ...string) host.Spec {
+		t.Helper()
+		c := ctx(t)
+		f := &openFake{}
+		c.Host = f
+		v, err := cmd.Bind(args, c.Vars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Run(c, cmd, v, nopReporter{}); err != nil || len(f.created) != 1 {
+			t.Fatalf("%q: %v, made %+v", args, err, f.created)
+		}
+		return f.created[0]
+	}
+	want := open("--role", "foreman")
+	got := open("--agent", "claude@foreman")
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("claude@foreman: %+v\nwant %+v", got, want)
+	}
+	if want.Dir != dir || want.Tabs[0].Name != "foreman" || want.Env["PAL_ROLE"] != "foreman" ||
+		!strings.HasPrefix(strings.Join(want.Agent, " "), "claude --model opus --append-system-prompt-file ") {
+		t.Errorf("--role foreman: %+v", want)
 	}
 }

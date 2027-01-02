@@ -4,18 +4,21 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/ChrisMakrutzki/pal/host"
 	"github.com/ChrisMakrutzki/pal/internal/pal"
 )
 
 func newModel(t *testing.T) *model {
 	t.Helper()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // no user roles or commands
 	reg := &pal.Registry{}
 	reg.Add(pal.Builtins()...)
 	reg.Add(pal.Command{Name: "deploy", Source: "project", Steps: []string{"sh true"},
@@ -741,3 +744,170 @@ func TestEnterTakesTheRowMovedTo(t *testing.T) {
 		t.Errorf("chosen %q, input %q, rows %+v", m.chosen, m.input, m.rows)
 	}
 }
+
+// roleModel is newModel with role files (name → text) in the user's roles folder.
+func roleModel(t *testing.T, roles map[string]string) *model {
+	t.Helper()
+	m := newModel(t)
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	dir := filepath.Join(cfg, "pal", "roles")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range roles {
+		if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.roles = nil // read them anew
+	m.update()
+	return m
+}
+
+var testRoles = map[string]string{
+	"foreman":  "---\ndescription: steers all spaces\nagent: claude\nmodel: opus\nwhere: ~\n---\nSteer.\n",
+	"reviewer": "---\ndescription: reviews a branch\n---\nReview.\n",
+	"bare":     "Just text.\n",
+	"broken":   "---\nnope: x\n---\n",
+}
+
+func rowOf(rows []row, label string) *row {
+	for i := range rows {
+		if rows[i].label == label {
+			return &rows[i]
+		}
+	}
+	return nil
+}
+
+// Each role is a row: one with a where runs space open --role at once, one without fills space new --role and asks
+// for the target.
+func TestRoleRows(t *testing.T) {
+	m := roleModel(t, testRoles)
+	for label, detail := range map[string]string{"foreman": "steers all spaces (claude, opus)", "reviewer": "reviews a branch", "bare": ""} {
+		if r := rowOf(m.rows, label); r == nil || r.detail != detail || r.role == nil {
+			t.Errorf("%s: row %+v, want detail %q", label, r, detail)
+		}
+	}
+	if r := rowOf(m.rows, "broken"); r != nil || m.msg != "" {
+		t.Errorf("broken role: row %+v, msg %q", r, m.msg)
+	}
+	if r := rowOf(m.rows, "foreman"); r.insert != "space open --role foreman" || r.cmd.Name != "space open" {
+		t.Errorf("foreman: %+v", r)
+	}
+	if r := rowOf(m.rows, "reviewer"); r.insert != "space new --role reviewer " || r.cmd.Name != "space new" {
+		t.Errorf("reviewer: %+v", r)
+	}
+
+	typeText(m, "fore")
+	if len(m.rows) == 0 || m.rows[0].label != "foreman" {
+		t.Fatalf("fore: %v", labels(m.rows))
+	}
+	if cmd := press(m, tea.KeyMsg{Type: tea.KeyEnter}); m.chosen != "space open --role foreman" || cmd == nil || !isQuit(cmd) {
+		t.Errorf("enter on foreman: chosen %q, msg %q", m.chosen, m.msg)
+	}
+
+	// tab only fills the line; enter then runs it, without a dir picked
+	m = roleModel(t, testRoles)
+	typeText(m, "forem")
+	press(m, tea.KeyMsg{Type: tea.KeyTab})
+	if m.input != "space open --role foreman" || m.chosen != "" {
+		t.Fatalf("tab on foreman: %q, chosen %q", m.input, m.chosen)
+	}
+	press(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.chosen != "space open --role foreman" {
+		t.Errorf("enter after tab: chosen %q, msg %q", m.chosen, m.msg)
+	}
+
+	// a role without where: enter fills space new and lists the targets; nothing runs
+	for _, cached := range []bool{false, true} {
+		m = roleModel(t, testRoles)
+		if cached {
+			m.cache[m.c.Dir+"\x00space new\x00target"] = []pal.Candidate{{Value: "pr:1", Kind: "pr"}}
+		}
+		typeText(m, "revi")
+		if len(m.rows) == 0 || m.rows[0].label != "reviewer" {
+			t.Fatalf("revi: %v", labels(m.rows))
+		}
+		press(m, tea.KeyMsg{Type: tea.KeyEnter})
+		if m.input != "space new --role reviewer " || m.chosen != "" || m.st.arg == nil || m.st.arg.Name != "target" {
+			t.Errorf("enter on reviewer (cached %v): %q, chosen %q, arg %+v", cached, m.input, m.chosen, m.st.arg)
+		}
+		if cached && (len(m.rows) != 1 || m.rows[0].insert != "pr:1") {
+			t.Errorf("target rows: %+v", m.rows)
+		}
+	}
+	// the same after picking it with the arrow keys
+	m = roleModel(t, testRoles)
+	m.cache[m.c.Dir+"\x00space new\x00target"] = []pal.Candidate{{Value: "pr:1", Kind: "pr"}}
+	for m.rows[m.sel].label != "reviewer" {
+		press(m, tea.KeyMsg{Type: tea.KeyDown})
+	}
+	press(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.input != "space new --role reviewer " || m.chosen != "" {
+		t.Errorf("picked reviewer: %q, chosen %q", m.input, m.chosen)
+	}
+	press(m, tea.KeyMsg{Type: tea.KeyEnter}) // takes the target, then runs
+	if m.chosen != "space new --role reviewer pr:1" {
+		t.Errorf("with its target: chosen %q, msg %q", m.chosen, m.msg)
+	}
+}
+
+// Without role files the rows are what they were.
+func TestRoleRowsWithoutRoles(t *testing.T) {
+	for _, typed := range []string{"", "sp", "rev", "fore"} {
+		plain := newModel(t)
+		typeText(plain, typed)
+		m := roleModel(t, nil)
+		typeText(m, typed)
+		if fmt.Sprint(rowsShown(m.rows)) != fmt.Sprint(rowsShown(plain.rows)) || m.ghost() != plain.ghost() || m.footer() != plain.footer() {
+			t.Errorf("%q: %v\nwant %v", typed, rowsShown(m.rows), rowsShown(plain.rows))
+		}
+	}
+}
+
+func rowsShown(rows []row) []string {
+	var out []string
+	for _, r := range rows {
+		out = append(out, r.kind+"|"+r.label+"|"+r.insert+"|"+r.detail)
+	}
+	return out
+}
+
+// A role used often ranks before unused commands that fit as well.
+func TestRoleRowsRankByUse(t *testing.T) {
+	m := roleModel(t, testRoles)
+	for i := 0; i < 3; i++ {
+		RecordUse(m.reg, m.c.Vars, "space open --role foreman")
+	}
+	m.usage = LoadUsage()
+	m.update()
+	// space open was used as often (the line ran it): the others come after the role
+	got := labels(m.rows)
+	if i := slices.Index(got, "foreman"); i < 0 || i > 1 || got[1-i] != "space open" {
+		t.Errorf("rows: %v", got)
+	}
+}
+
+// Role rows follow their command: none outside Rex, and outside a repository only those that need no target.
+func TestRoleRowsHidden(t *testing.T) {
+	m := roleModel(t, testRoles)
+	m.reg.Hide(m.c) // no Rex, no repository
+	m.update()
+	for _, r := range m.rows {
+		if r.role != nil {
+			t.Errorf("outside Rex: role row %q", r.label)
+		}
+	}
+	m = roleModel(t, testRoles)
+	m.c.Host = rexHost{}
+	m.reg.Hide(m.c) // Rex, no repository
+	m.update()
+	if rowOf(m.rows, "foreman") == nil || rowOf(m.rows, "reviewer") != nil || rowOf(m.rows, "bare") != nil {
+		t.Errorf("outside a repository: %v", labels(m.rows))
+	}
+}
+
+// rexHost is a host that is there, for what needs Rex; nothing of it is used.
+type rexHost struct{ host.App }

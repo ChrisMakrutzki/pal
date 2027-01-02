@@ -92,6 +92,24 @@ func (c *Ctx) roles() ([]Role, error) {
 	return out, nil
 }
 
+// Roles are the roles that read, sorted by name; a file that fails to read or parse is left out (role list reports
+// it).
+func (c *Ctx) Roles() []Role {
+	files := c.roleFiles()
+	var out []Role
+	for n, f := range files {
+		if r, err := readRole(n, f); err == nil {
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// NeedsTarget reports whether the role's agent needs a target to open for (where is worktree, or not given), rather
+// than opening where the role says.
+func (r Role) NeedsTarget() bool { return r.Where == "" || r.Where == "worktree" }
+
 func readRole(name, file string) (Role, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {

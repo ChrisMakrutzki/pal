@@ -202,6 +202,8 @@ The frontmatter is optional, and every key in it too. An unknown key, an agent p
 
 - A role alone starts its agent: `--agent`, else the role's `agent`, else the first installed of claude, codex and pi. `--model` beats the role's `model`.
 - A target on the command line beats `where`. Without one, `where: <directory>` opens (or focuses) that folder's space as `space open <directory>` does, `where: here` opens a new tab in the current space in this worktree, and `where: worktree` or no `where` needs a target, as without a role.
+- `--agent <agent>@<role>` is `--agent <agent> --role <role>`: `pal space open --agent claude@reviewer`. The `--agent` completion offers `claude@<role>` for every role.
+- In the prompt each role is a row of its own (`foreman  steers all spaces (claude, opus)`). A role with a directory or `here` as `where` runs `space open --role <name>` at once; one that needs a target fills in `space new --role <name>` and asks for the target.
 - The agent's tab is labelled with the role's name, and its terminal has `PAL_ROLE=<name>` in its environment.
 - Only claude takes a role for now (`--append-system-prompt-file`); pal refuses one for codex or pi.
 - `pal claude restart` resumes a role's claude without its role text.

@@ -22,6 +22,9 @@ var agentOptions = map[string]struct{ model, allowDir, role string }{
 	"pi":     {"--model", "", ""},
 }
 
+// TakesRole says whether agent (a KnownAgents name) can start with a role's prompt file.
+func TakesRole(agent string) bool { return agentOptions[agent].role != "" }
+
 // AgentFlags are the words that give agent (a KnownAgents name) the model, the directories dirs and the role prompt
 // file roleFile, in its own spelling: claude --model M --add-dir D --append-system-prompt-file F. It refuses an
 // option the agent has no equivalent for.

@@ -46,7 +46,8 @@ type Arg struct {
 	Description string `json:"description,omitempty" toml:"description"`
 	// Complete is where its values come from: target (pr:N, issue:N or a branch), pr, issue, branch, worktree,
 	// checkout (any project's), dir (folders, browsed as typed), project, run, port, agent (a running one), agentcli
-	// (an agent program pal can start that is installed: claude, codex, pi), role (a role file), place or enum
+	// (an agent program pal can start that is installed: claude, codex, pi; <agent>@<role> also sets the command's
+	// role flag), role (a role file), place or enum
 	// (Options). OptionsCommand, a shell command printing "value<TAB>detail" lines, works for any kind.
 	Complete       string   `json:"complete,omitempty" toml:"complete"`
 	Options        []string `json:"options,omitempty" toml:"options"`
@@ -325,6 +326,10 @@ func bindArgs(cmd *Command, name string, args []Arg, tokens []string, value []bo
 		put(pos[n], tok)
 		n++
 	}
+	roleOf, err := splitAgentRole(cmd, name, args, v, set)
+	if err != nil {
+		return v, err
+	}
 	for i := range args {
 		a := &args[i]
 		if set[a.Name] {
@@ -352,10 +357,42 @@ func bindArgs(cmd *Command, name string, args []Arg, tokens []string, value []bo
 			return v, missingArg(cmd, name, usage, a)
 		}
 	}
+	if roleOf != "" && !host.TakesRole(roleOf) {
+		return v, usageErr(cmd, "%s: --role %s: role needs claude for now (%s has none)", name, v.Named["role"], roleOf)
+	}
 	for _, a := range pos {
 		v.Positional = append(v.Positional, v.Named[a.Name])
 	}
 	return v, nil
+}
+
+// splitAgentRole reads an agentcli value written <agent>@<role> (claude@foreman --verbose) as that agent with
+// --role <role>: the agent's words lose the @<role>, and role counts as given. It returns the agent that was given a
+// role this way, "" when none was.
+func splitAgentRole(cmd *Command, name string, args []Arg, v Values, set map[string]bool) (string, error) {
+	for _, a := range args {
+		f := strings.Fields(v.Named[a.Name])
+		if a.Complete != "agentcli" || !set[a.Name] || len(f) == 0 {
+			continue
+		}
+		agent, role, ok := strings.Cut(f[0], "@")
+		if !ok {
+			continue
+		}
+		if agent == "" || role == "" {
+			return "", usageErr(cmd, "%s: %s %s: write <agent>@<role>, e.g. claude@reviewer", name, a.FlagName(), f[0])
+		}
+		if !slices.ContainsFunc(args, func(r Arg) bool { return r.Flag && r.Name == "role" }) {
+			return "", usageErr(cmd, "%s: %s %s: %s takes no role (it has no --role)", name, a.FlagName(), f[0], name)
+		}
+		if set["role"] && v.Named["role"] != role {
+			return "", usageErr(cmd, "%s: %s %s and --role %s conflict: give one role", name, a.FlagName(), f[0], v.Named["role"])
+		}
+		v.Named[a.Name] = strings.Join(append([]string{agent}, f[1:]...), " ")
+		v.Named["role"], set["role"] = role, true
+		return agent, nil
+	}
+	return "", nil
 }
 
 // missingArg is the usage error for a required argument a with no value.
