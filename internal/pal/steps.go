@@ -637,7 +637,8 @@ func claudeRestart(c *Ctx, s *Step) (any, error) {
 	return restartClaudes(c, s.Bool("force"))
 }
 
-// restartClaudes restarts Rex's idle claudes on an older version, and with force every idle one.
+// restartClaudes restarts Rex's idle claudes on an older version, and with force every idle one, each with its role
+// read again as it is now.
 func restartClaudes(c *Ctx, force bool) (any, error) {
 	app := c.Host.Programs()
 	if force {
@@ -645,7 +646,7 @@ func restartClaudes(c *Ctx, force bool) (any, error) {
 	} else {
 		c.progress("restarting idle claudes on an older version")
 	}
-	return claude.RestartIdle(app, force)
+	return claude.RestartIdle(app, force, restartRoleFile)
 }
 
 // claudeList is what claude.restart would do to each running claude.

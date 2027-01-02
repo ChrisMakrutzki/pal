@@ -159,6 +159,38 @@ func TestRolePromptFile(t *testing.T) {
 	}
 }
 
+// A restarted claude's role is found by name for its cwd as it is now, its prompt file written and returned.
+func TestRestartRoleFile(t *testing.T) {
+	user := userRoles(t)
+	writeFile(t, filepath.Join(user, "rev.md"), "---\ndescription: x\n---\nreview it\n")
+	writeFile(t, filepath.Join(user, "both.md"), "user's")
+	root := t.TempDir()
+	main, wt := filepath.Join(root, "main"), filepath.Join(root, "wt")
+	git(t, root, "init", "-q", main)
+	git(t, main, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, main, "worktree", "add", "-q", "-b", "wt", wt)
+	writeFile(t, filepath.Join(main, ".pal", "roles", "both.md"), "project's")
+	for _, c := range []struct{ name, cwd, body string }{
+		{"rev", wt, "review it\n"},
+		{"rev", root, "review it\n"}, // outside a repository
+		{"both", wt, "project's"},
+		{"both", root, "user's"},
+	} {
+		f, err := restartRoleFile(c.name, c.cwd)
+		if err != nil {
+			t.Errorf("%s in %s: %v", c.name, c.cwd, err)
+			continue
+		}
+		b, _ := os.ReadFile(f)
+		if dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "wtspace", "roles"); filepath.Dir(f) != dir || string(b) != c.body {
+			t.Errorf("%s in %s: %s: %q, want in %s: %q", c.name, c.cwd, f, b, dir, c.body)
+		}
+	}
+	if _, err := restartRoleFile("gone", wt); err == nil || !strings.Contains(err.Error(), "no role gone: roles are in") {
+		t.Errorf("missing role: %v", err)
+	}
+}
+
 // The example role file reads.
 func TestExampleRoles(t *testing.T) {
 	files, _ := filepath.Glob("../../examples/roles/*.md")

@@ -35,19 +35,26 @@ func init() {
 
 // roleDirs are where role files live: the user's folder, then the project's (in the main checkout, which every
 // worktree links to) inside a repository.
-func (c *Ctx) roleDirs() []string {
+func (c *Ctx) roleDirs() []string { return roleDirs(c.Main, c.Repo) }
+
+// roleDirs are where role files live for the main checkout main: the user's folder, then, when repo is set, the
+// project's in main.
+func roleDirs(main string, repo bool) []string {
 	dirs := []string{filepath.Join(filepath.Dir(UserDir()), "roles")}
-	if c.Repo {
-		dirs = append(dirs, filepath.Join(c.Main, core.ConfigDir, "roles"))
+	if repo {
+		dirs = append(dirs, filepath.Join(main, core.ConfigDir, "roles"))
 	}
 	return dirs
 }
 
 // roleFiles maps each role's name to its file, a project's replacing the user's of the same name. Missing folders
 // have no roles.
-func (c *Ctx) roleFiles() map[string]string {
+func (c *Ctx) roleFiles() map[string]string { return roleFiles(c.Main, c.Repo) }
+
+// roleFiles is Ctx.roleFiles for the main checkout main (with repo unset, only the user's).
+func roleFiles(main string, repo bool) map[string]string {
 	out := map[string]string{}
-	for _, dir := range c.roleDirs() {
+	for _, dir := range roleDirs(main, repo) {
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
 			name, ok := strings.CutSuffix(e.Name(), ".md")
@@ -61,11 +68,14 @@ func (c *Ctx) roleFiles() map[string]string {
 }
 
 // findRole is the role name, read from its file; no other role file is read.
-func (c *Ctx) findRole(name string) (Role, error) {
-	f, ok := c.roleFiles()[name]
+func (c *Ctx) findRole(name string) (Role, error) { return findRole(c.Main, c.Repo, name) }
+
+// findRole is Ctx.findRole for the main checkout main (with repo unset, only the user's roles).
+func findRole(main string, repo bool, name string) (Role, error) {
+	f, ok := roleFiles(main, repo)[name]
 	if !ok {
 		var dirs []string
-		for _, d := range c.roleDirs() {
+		for _, d := range roleDirs(main, repo) {
 			dirs = append(dirs, core.ShortPath(d))
 		}
 		return Role{}, fmt.Errorf("no role %s: roles are in %s", name, strings.Join(dirs, " and "))
@@ -186,6 +196,21 @@ func (r Role) promptFile() string {
 func (r Role) writePromptFile() (string, error) {
 	f := r.promptFile()
 	return f, core.WriteFile(f, []byte(r.Body))
+}
+
+// restartRoleFile is the prompt file of the role name as it is now, for a claude restarted in cwd: the role is found
+// as space new --role finds it, in the user's folder and the project's of cwd's main checkout, and its body written
+// to its prompt file.
+func restartRoleFile(name, cwd string) (string, error) {
+	main, repo := "", false
+	if cwd != "" {
+		_, main, repo = core.Locate(cwd)
+	}
+	r, err := findRole(main, repo, name)
+	if err != nil {
+		return "", err
+	}
+	return r.writePromptFile()
 }
 
 // RoleList is what role.list reports.

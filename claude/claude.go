@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -33,6 +35,7 @@ type Instance struct {
 	Version   string    `json:"version"`
 	Cwd       string    `json:"cwd"`
 	Name      string    `json:"name"`
+	Role      string    `json:"-"` // the role it was started with, from its command line, or ""
 }
 
 // Label names the instance in reports.
@@ -72,9 +75,41 @@ func Find(app Terminals) ([]Instance, error) {
 		if json.Unmarshal(b, &in) != nil || !validSessionID(in.SessionID) || in.PID != fg.PID {
 			continue
 		}
+		in.Role = roleOf(commandLine(in.PID))
 		out = append(out, in)
 	}
 	return out, nil
+}
+
+// commandLine is the process's command line as ps prints it (arguments unquoted, joined by spaces), or "" when it
+// can't be read; tests replace it.
+var commandLine = func(pid int) string {
+	out, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// rolePromptFile is the end of a role's prompt file name that pal writes: -<8 hex of the body's hash>.md, ending the
+// argument.
+var rolePromptFile = regexp.MustCompile(`^([^/]+?)-[0-9a-f]{8}\.md(?:\s|$)`)
+
+// roleOf is the role a claude command line was started with: the name of the prompt file pal wrote for it
+// (<state>/wtspace/roles/<name>-<hash>.md) given to --append-system-prompt-file, or "" for none or another file. ps
+// joins the arguments with spaces unquoted, so the path is matched by its known folder and end, not split on spaces.
+func roleOf(cmd string) string {
+	prefix := "--append-system-prompt-file " + core.StatePath("wtspace", "roles") + string(filepath.Separator)
+	for rest := cmd; ; {
+		i := strings.Index(rest, prefix)
+		if i < 0 {
+			return ""
+		}
+		rest = rest[i+len(prefix):]
+		if m := rolePromptFile.FindStringSubmatch(rest); m != nil {
+			return m[1]
+		}
+	}
 }
 
 // validSessionID reports whether id is non-empty and only ASCII letters, digits and '-' (a UUID's character set).
@@ -93,10 +128,21 @@ func validSessionID(id string) bool {
 	return true
 }
 
-// Restart ends the instance and starts claude again in its terminal on the same conversation. It waits up to ten
-// seconds for the old process to exit.
-func Restart(in Instance) error {
-	line := restartLine(in)
+// hasControlByte reports whether s has a byte below 0x20 or 0x7f, which a line editor acts on when typed, even inside
+// quotes.
+func hasControlByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// Restart ends the instance and starts claude again in its terminal on the same conversation, with the role prompt
+// file roleFile unless it is "". It waits up to ten seconds for the old process to exit.
+func Restart(in Instance, roleFile string) error {
+	line := restartLine(in, roleFile)
 	if err := syscall.Kill(in.PID, syscall.SIGTERM); err != nil {
 		return fmt.Errorf("stop claude %d: %v", in.PID, err)
 	}
@@ -113,12 +159,19 @@ func Restart(in Instance) error {
 	return in.App.TypeLine(in.Terminal, line)
 }
 
-// restartLine is the line that starts the instance again: claude, resuming the conversation when it was saved.
-func restartLine(in Instance) string {
-	if !hasTranscript(in.SessionID) { // a conversation without messages has nothing to resume
+// restartLine is the line that starts the instance again: claude, resuming the conversation when it was saved, and
+// given the role prompt file roleFile unless it is "".
+func restartLine(in Instance, roleFile string) string {
+	var args []string
+	if hasTranscript(in.SessionID) { // a conversation without messages has nothing to resume
+		args = []string{"--resume", in.SessionID}
+	}
+	flags, _ := host.AgentFlags("claude", "", nil, roleFile) // claude takes a role file
+	args = append(args, flags...)
+	if len(args) == 0 {
 		return "claude"
 	}
-	return "claude " + core.ShellJoin([]string{"--resume", in.SessionID}) // claude bare, so the user's alias for it still applies
+	return "claude " + core.ShellJoin(args) // claude bare, so the user's alias for it still applies
 }
 
 // hasTranscript reports whether the conversation was saved: <config dir>/projects/<project>/<id>.jsonl.
@@ -144,7 +197,8 @@ func Decide(in Instance, version string, force bool) (action, reason string) {
 	}
 }
 
-// Report is what RestartIdle did. Each restarted entry ends in why: "(outdated)" or "(forced)".
+// Report is what RestartIdle did. Each restarted entry ends in why: "(outdated)" or "(forced)", and for one started
+// with a role "; role <name>" or "; role <name> dropped: <why>" inside the parentheses.
 type Report struct {
 	Version   string
 	Forced    bool // run with force: every idle instance was restarted
@@ -182,8 +236,10 @@ var (
 )
 
 // RestartIdle restarts the app's idle instances that run another version than the installed one, and with force
-// every idle one, as Decide says. Busy ones are left alone, so no running work is cut off.
-func RestartIdle(app Terminals, force bool) (Report, error) {
+// every idle one, as Decide says. Busy ones are left alone, so no running work is cut off. An instance started with a
+// role is restarted with the prompt file roleFile gives for the role's name and its cwd, read again as the role is
+// now; when that fails it is restarted without its role, and its entry says why.
+func RestartIdle(app Terminals, force bool, roleFile func(name, cwd string) (string, error)) (Report, error) {
 	version, err := installedVersion()
 	if err != nil {
 		return Report{}, err
@@ -198,10 +254,22 @@ func RestartIdle(app Terminals, force bool) (Report, error) {
 		case "skip":
 			r.Skipped = append(r.Skipped, in.Label()+" ("+reason+")")
 		case "restart":
-			if err := restart(in); err != nil {
+			file, note := "", ""
+			if in.Role != "" {
+				var err error
+				if file, err = roleFile(in.Role, in.Cwd); err == nil && hasControlByte(file) {
+					err = fmt.Errorf("its prompt file's path %q has a control byte", file)
+				}
+				if err != nil {
+					file, note = "", "; role "+in.Role+" dropped: "+err.Error()
+				} else {
+					note = "; role " + in.Role
+				}
+			}
+			if err := restart(in, file); err != nil {
 				r.Failed = append(r.Failed, in.Label()+": "+err.Error())
 			} else {
-				r.Restarted = append(r.Restarted, in.Label()+" ("+reason+")")
+				r.Restarted = append(r.Restarted, in.Label()+" ("+reason+note+")")
 			}
 		}
 	}

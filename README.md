@@ -206,7 +206,7 @@ The frontmatter is optional, and every key in it too. An unknown key, an agent p
 - In the prompt each role is a row of its own (`foreman  steers all spaces (claude, opus)`). A role with a directory or `here` as `where` runs `space open --role <name>` at once; one that needs a target fills in `space new --role <name>` and asks for the target.
 - The agent's tab is labelled with the role's name, and its terminal has `PAL_ROLE=<name>` in its environment.
 - Only claude takes a role for now (`--append-system-prompt-file`); pal refuses one for codex or pi.
-- `pal claude restart` resumes a role's claude without its role text.
+- `pal claude restart` resumes a role's claude with its role file read again as it is now; when that role file is gone, it resumes it without its role and the report says so.
 
 `pal role list` lists the roles with their agent, model, where and description, and `--json` adds each one's file. [`examples/roles/reviewer.md`](examples/roles/reviewer.md) is an example.
 
